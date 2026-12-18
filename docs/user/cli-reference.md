@@ -952,7 +952,7 @@ It prints how many renditions it recorded, and how many share bytes with another
 Read and maintain the extracted bank, card and loan statements: the same data the [MCP statement tools](#statement-tools) serve, from the command line.
 
 ```bash
-uv run receipt-index statements list [--status STATUS]... [--since YYYY-MM-DD] [--output text|json]
+uv run receipt-index statements list [--status STATUS]... [--since YYYY-MM-DD] [--limit N] [--offset N] [--output text|json]
 uv run receipt-index statements show STATEMENT_ID [--revision N] [--output text|json]
 uv run receipt-index statements file STATEMENT_ID [--output text|json]
 uv run receipt-index statements rerun STATEMENT_ID [--yes] [--output text|json]
@@ -974,6 +974,8 @@ Statement text is stored masked: at most the last four digits of a card or accou
 ### list
 
 Lists each statement at its current revision, in change-feed order (oldest change first). `--status` (`complete`, `incomplete`, `held` or `rejected`, repeatable) keeps statements with that status; `--since` keeps those whose current revision was extracted on or after that day (UTC). JSON is `{contract_version, statements, total, limit, offset, next_offset}`, each entry the read contract's change-feed entry.
+
+Without `--limit` or `--offset`, it lists every match, and `limit` and `next_offset` are null. `--limit N` prints at most N statements and `--offset N` skips the first N. The page and its `total` are read in one snapshot, `next_offset` is the next page's offset (null on the last page), and the text output ends `N statements shown (A-B of T)`. Pages are in order of last change, so a statement that changes between two page fetches (a rerun, a republish or a new intake) moves to the end: it can be skipped or shown twice. For a complete list, leave out `--limit`.
 
 ### show
 
@@ -1000,6 +1002,9 @@ Extracts a statement again from its stored original and appends the result as a 
 - **The new revision becomes current whatever its result.** If it is held or rejected, it is still current. To change that, rerun again. Every earlier revision is kept unchanged and stays readable with `statements show STATEMENT_ID --revision N`.
 - It prints the revision it replaced and the one it wrote, side by side, and says so if another write has since made a later revision current: status, type, masked digit runs (and whether they changed), tokens, and each account's status and line count.
 - If the original is missing, unreadable or its SHA-256 differs, or the model call fails, nothing is written and the command exits 1.
+- If something fails after the new revision is written, the command exits 1 and says the revision was written and made current, naming it and the error's class, and how to read it with `statements show`. That includes reading it back for the report.
+
+JSON for a dry run is `{statement_id, dry_run, current}`, and after a run `{statement_id, dry_run, previous, current, masked_runs_changed}`. `previous` and `current` are summaries of one revision each: `revision`, `is_current`, `current_revision`, `extracted_at`, `status`, `hold_reason`, `document_type`, `rejected_bound`, `masked_runs`, `input_tokens`, `output_tokens` and `accounts`, each account `{ordinal, account_type, last4, status, failure_class, held_by_statement, line_count}`. `is_current` is false when a later write has made another revision current, which `current_revision` names; in a dry run it is always true. `masked_runs_changed` says whether the run's masked digit count differs from the revision it replaced. A summary carries no free text.
 
 The model is `llm.model` from the config, and the key is the configured Anthropic key. A rerun costs about what the statement cost at intake: the dry run shows the last run's tokens.
 
@@ -1012,7 +1017,7 @@ Its use is the last step of a restore (see [Server Deployment](server-deployment
 - Give statement IDs, or `--all`, not both.
 - Every ID is checked before anything is written; an unknown one stops the command with nothing republished.
 - **Without `--yes`** it lists the statements and their current feed positions, and writes nothing.
-- **With `--yes`** each statement is republished in its own short transaction, so `serve` isn't held up and a run cut short is safe to run again. If a statement disappears or the database refuses partway, the command exits 1; the statements before it stay republished, and running it again finishes the rest.
+- **With `--yes`** each statement is republished in its own short transaction, so `serve` isn't held up and a run cut short is safe to run again. If a statement disappears or the database refuses one partway (naming the error's class, never its text), the command exits 1 and says how many of the statements were republished before it. Those stay republished, and running it again finishes the rest.
 
 JSON is `{dry_run, statements, total}`, each entry `{statement_id, revision, change_seq, new_change_seq}` (`new_change_seq` null in a dry run).
 
@@ -1082,7 +1087,7 @@ Every `get_receipt_file` call appends one JSON line to the access log, and the s
 
 A withheld statement read appends a line too, with `outcome` `withheld`, `ts`, `tool`, `client`, `statement_id`, `revision`, `account_ordinal` (null for `get_statement`) and `fields`, the names of the fields that failed (for example `accounts[1].institution` or `lines[12].description`), never their text. The refusal stands even if the line can't be written. [`status`](#status) counts these lines. Other statement reads aren't logged.
 
-The [`statements`](#statements) commands write to the same log (`RECEIPT_INDEX_MCP_ACCESS_LOG`, or the default path). As with the server's, each line is also logged at INFO on stderr:
+The [`statements`](#statements) commands write to the same log (`RECEIPT_INDEX_MCP_ACCESS_LOG`, or the default path). As with the server's, each line is also logged at INFO on stderr, which shows at the default log level (`logging.level` `INFO`). Set a higher level and the stderr copy stops; the log file is still written:
 
 - `statements show` appends a `withheld` line like the server's, with `tool` `cli statements show`, `account_ordinal` null, and `client` `{"name": "receipt-index", "user": <the account that ran it>}`. `status` counts it with the server's.
 - `statements file` appends one line per use: `ts`, `tool` `cli statements file`, `statement_id`, `source_sha256`, `outcome` `path` and `client`. The line is written before the path is printed; if it can't be written, no path is printed.

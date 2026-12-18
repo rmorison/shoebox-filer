@@ -1052,7 +1052,8 @@ def process_statement(
 
 
 class StatementRerunError(Exception):
-    """A rerun refused before any model call: nothing was written."""
+    """A rerun refused, nothing written: before any model call, or when its
+    new revision can't be read back before the commit."""
 
 
 @dataclass(frozen=True)
@@ -1085,8 +1086,8 @@ def rerun_statement(
     The new revision is current whatever its status.
 
     Raises :class:`StatementRerunError` (no statement, no stored original,
-    an original the store can't open or read, or stored bytes that don't
-    match the statement's hash),
+    an original the store can't open or read, stored bytes that don't
+    match the statement's hash, or a new revision that can't be read back),
     :class:`StatementItemError` (a read or the gates failed) or
     :class:`~receipt_index.statement_extraction.StatementCallError` (a model
     call failed). Any of them writes nothing.
@@ -1145,11 +1146,15 @@ def rerun_statement(
             "SELECT revision FROM receipt.statement_revisions WHERE id = %s",
             (revision_id,),
         ).fetchone()
+        if row is None:
+            # Checked before the commit, so a failure here writes nothing:
+            # nothing after the commit can fail the rerun but the report.
+            msg = "the new revision can't be read back; nothing was written"
+            raise StatementRerunError(msg)
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
-    assert row is not None
     logger.info(
         "Statement %s rerun: revision %s, %s, %s",
         statement_id,

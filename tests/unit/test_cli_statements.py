@@ -581,3 +581,295 @@ def test_a_rerun_refuses_a_locator_outside_the_store_without_a_traceback(
     assert "Error: the stored original can't be read: InvalidRefError" in result.stderr
     assert "passwd" not in result.output
     extract.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Carry-over: list pages, failures after a rerun's commit, republish counts
+# ---------------------------------------------------------------------------
+
+
+def _listing(n: int) -> Any:
+    from receipt_index.statement_repository import StatementChange, StatementListing
+
+    return StatementListing(
+        change=StatementChange(
+            statement_id=UUID(int=n),
+            revision=n,
+            status="complete",
+            document_type="deposit",
+            source_sha256=bytes(32),
+            change_seq=n,
+        ),
+        extracted_at=datetime(2026, 11, 1, 12, 0, tzinfo=UTC),
+        hold_reason=None,
+    )
+
+
+@contextmanager
+def _list_reads(page: list[Any], total: int) -> Iterator[tuple[MagicMock, MagicMock]]:
+    with (
+        patch(
+            "receipt_index.statement_repository.list_statements", return_value=page
+        ) as listed,
+        patch(
+            "receipt_index.statement_repository.count_statements", return_value=total
+        ) as counted,
+    ):
+        yield listed, counted
+
+
+def test_list_pages_its_json(config_file: Path, snapshot: MagicMock) -> None:
+    import json
+
+    with _list_reads([_listing(2), _listing(3)], 5) as (listed, counted):
+        result = _invoke(
+            config_file, "list", "--limit", "2", "--offset", "1", "--output", "json"
+        )
+    assert result.exit_code == 0, result.output
+    assert listed.call_args.kwargs["limit"] == 2
+    assert listed.call_args.kwargs["offset"] == 1
+    # The total is counted with the same filters, in the same snapshot.
+    assert counted.call_args.args[0] is snapshot
+    assert counted.call_args.kwargs == {"statuses": (), "since": None}
+    data = json.loads(result.stdout)
+    assert [s["revision"] for s in data["statements"]] == [2, 3]
+    assert (data["total"], data["limit"], data["offset"]) == (5, 2, 1)
+    assert data["next_offset"] == 3
+
+
+def test_list_pages_its_text(config_file: Path, snapshot: MagicMock) -> None:
+    with _list_reads([_listing(2), _listing(3)], 5):
+        result = _invoke(config_file, "list", "--limit", "2", "--offset", "1")
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines()[-1] == "2 statements shown (2-3 of 5)"
+
+
+def test_a_page_past_the_end_says_so(config_file: Path, snapshot: MagicMock) -> None:
+    with _list_reads([], 5):
+        result = _invoke(config_file, "list", "--offset", "9")
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == "No statements on this page (5 in all)."
+
+
+def test_an_unpaged_list_is_whole(config_file: Path, snapshot: MagicMock) -> None:
+    import json
+
+    with _list_reads([_listing(1)], 1) as (listed, counted):
+        result = _invoke(config_file, "list", "--output", "json")
+    assert result.exit_code == 0, result.output
+    assert listed.call_args.kwargs["limit"] is None
+    counted.assert_not_called()
+    data = json.loads(result.stdout)
+    assert (data["total"], data["limit"], data["next_offset"]) == (1, None, None)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--limit", "0"),
+        ("--offset", "-1"),
+        ("--limit", str(2**63)),
+        ("--offset", str(2**63)),
+    ],
+)
+def test_list_refuses_paging_out_of_range(
+    config_file: Path, snapshot: MagicMock, args: tuple[str, str]
+) -> None:
+    with _list_reads([], 0) as (listed, _):
+        result = _invoke(config_file, "list", *args)
+    assert result.exit_code == 2
+    listed.assert_not_called()
+
+
+def test_a_read_back_error_of_any_kind_names_the_written_revision(
+    config_file: Path, snapshot: MagicMock
+) -> None:
+    calls = 0
+
+    def get_revision(_conn: Any, _uid: UUID, revision: int | None = None) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _REVISION
+        raise ValueError(_PLANTED)
+
+    with (
+        _rerun_yes(RerunOutcome(3, 4, 99), {None: _REVISION}),
+        patch(
+            "receipt_index.statement_repository.get_revision",
+            side_effect=get_revision,
+        ),
+    ):
+        result = _invoke(config_file, "rerun", _ID, "--yes")
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert (
+        "revision 4 was written and made current, but reading it back failed "
+        "(ValueError)."
+    ) in result.stderr
+    assert _PLANTED not in result.output
+
+
+def test_a_failure_after_the_rerun_returned_says_the_revision_was_written(
+    config_file: Path, snapshot: MagicMock
+) -> None:
+    import psycopg
+
+    # The write is committed once rerun_statement returns; closing the
+    # connection then fails.
+    connection = MagicMock(name="get_connection")
+    connection.return_value.__exit__.side_effect = psycopg.OperationalError(_PLANTED)
+    with (
+        _rerun_yes(RerunOutcome(3, 4, 99), {None: _REVISION}),
+        patch("receipt_index.db.get_connection", connection),
+    ):
+        result = _invoke(config_file, "rerun", _ID, "--yes")
+    assert result.exit_code == 1
+    assert "nothing was written" not in result.output
+    assert (
+        "Error: revision 4 was written and made current, but the rerun failed "
+        "after that (OperationalError). Read it with "
+        f"`statements show {_ID} --revision 4`."
+    ) in result.stderr
+    assert _PLANTED not in result.output
+
+
+def test_a_rerun_whose_revision_is_not_read_back_commits_nothing() -> None:
+    from receipt_index import statements as module
+
+    conn = MagicMock(name="conn")
+    conn.execute.return_value.fetchone.return_value = None
+    store = MagicMock(name="store")
+    store.open.return_value.__enter__.return_value.read.return_value = b"%PDF"
+    location = {"ref": "ref", "source_sha256": module.hashlib.sha256(b"%PDF").digest()}
+    with (
+        patch.object(module, "get_revision", return_value={"revision": 3}),
+        patch.object(module, "original_location", return_value=location),
+        patch.object(module, "refuse_instrumentation"),
+        patch.object(module, "quiet_payload_loggers"),
+        patch.object(module, "extract_statement"),
+        patch.object(module, "lock_feed"),
+        patch.object(module, "_write_run"),
+        patch.object(module, "set_current_revision", return_value=99),
+        pytest.raises(module.StatementRerunError, match="nothing was written"),
+    ):
+        module.rerun_statement(
+            conn, store, UUID(_ID), agents=MagicMock(), llm_model="test-model"
+        )
+    # One commit after the opening reads, none for the write.
+    assert conn.commit.call_count == 1
+    conn.rollback.assert_called_once_with()
+
+
+def test_republish_each_counts_the_ones_before_a_database_error() -> None:
+    import psycopg
+
+    conn = MagicMock(name="conn")
+    ids = [UUID(int=n) for n in range(1, 6)]
+    with (
+        patch(
+            "receipt_index.statement_repository.republish",
+            side_effect=[11, 12, psycopg.errors.CheckViolation(_PLANTED)],
+        ),
+        pytest.raises(RepublishStoppedError) as stopped,
+    ):
+        republish_each(conn, ids)
+    conn.rollback.assert_called_once_with()
+    assert stopped.value.statement_id == ids[2]
+    assert stopped.value.republished == [11, 12]
+    assert stopped.value.error_class == "CheckViolation"
+
+
+def test_republish_each_counts_a_refusal_at_commit() -> None:
+    import psycopg
+
+    conn = MagicMock(name="conn")
+    # The opening commit, the first statement's, then the second's refused.
+    conn.commit.side_effect = [None, None, psycopg.errors.SerializationFailure()]
+    conn.rollback.side_effect = psycopg.OperationalError("connection lost")
+    ids = [UUID(int=1), UUID(int=2), UUID(int=3)]
+    with (
+        patch("receipt_index.statement_repository.republish", side_effect=[11, 12]),
+        pytest.raises(RepublishStoppedError) as stopped,
+    ):
+        republish_each(conn, ids)
+    # The failed rollback doesn't hide the first error.
+    assert stopped.value.statement_id == ids[1]
+    assert stopped.value.republished == [11]
+    assert stopped.value.error_class == "SerializationFailure"
+
+
+def test_republish_reports_how_many_were_done_when_the_database_refuses(
+    config_file: Path, snapshot: MagicMock
+) -> None:
+    other = UUID("0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c")
+    positions = [
+        {"statement_id": UUID(_ID), "revision": 1, "change_seq": 7},
+        {"statement_id": other, "revision": 2, "change_seq": 8},
+    ]
+    with (
+        patch(
+            "receipt_index.statement_repository.feed_positions",
+            return_value=positions,
+        ),
+        patch(
+            "receipt_index.statement_repository.republish_each",
+            side_effect=RepublishStoppedError(
+                other, [21], error_class="CheckViolation"
+            ),
+        ),
+        patch("receipt_index.db.get_connection"),
+    ):
+        result = _invoke(config_file, "republish", "--all", "--yes")
+    assert result.exit_code == 1
+    assert (
+        f"Error: the database refused statement {other} (CheckViolation); 1 of 2 "
+        "statements were republished before it, and stay republished. Run the "
+        "command again to finish."
+    ) in result.stderr
+    assert result.stdout == ""
+
+
+def _reference_section(heading: str) -> str:
+    from pathlib import Path
+
+    text = (
+        Path(__file__).resolve().parents[2] / "docs" / "user" / "cli-reference.md"
+    ).read_text()
+    start = text.index(f"\n### {heading}\n")
+    end = text.find("\n#", start + 1)
+    return text[start:end]
+
+
+def test_the_reference_names_every_key_of_the_rerun_json() -> None:
+    from receipt_index.cli import _run_summary
+
+    section = _reference_section("rerun")
+    summary = _run_summary(_REVISION, [_ACCOUNT_ROW])
+    keys = [
+        "statement_id",
+        "dry_run",
+        "previous",
+        "current",
+        "masked_runs_changed",
+        *summary,
+        *summary["accounts"][0],
+    ]
+    import re
+
+    # Each key as a word in the section's code spans, `{a, b}` shapes too.
+    named = {
+        word
+        for span in re.findall(r"`([^`]+)`", section)
+        for word in re.findall(r"\w+", span)
+    }
+    assert [key for key in keys if key not in named] == []
+
+
+def test_the_reference_says_the_access_log_echo_follows_the_log_level() -> None:
+    from pathlib import Path
+
+    text = (
+        Path(__file__).resolve().parents[2] / "docs" / "user" / "cli-reference.md"
+    ).read_text()
+    assert "at the default log level" in text
