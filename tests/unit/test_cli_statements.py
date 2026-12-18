@@ -789,6 +789,7 @@ def test_a_rerun_whose_commit_is_cut_off_says_the_write_is_unknown() -> None:
     from receipt_index.statements import StatementCommitUnknownError
 
     conn = MagicMock(name="conn")
+    conn.closed = False  # So the missing SQLSTATE alone decides.
     conn.execute.return_value.fetchone.return_value = {"revision": 4}
     # The opening commit, then the write's, cut off with no server reply.
     conn.commit.side_effect = [None, psycopg.OperationalError(_PLANTED)]
