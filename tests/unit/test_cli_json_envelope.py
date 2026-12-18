@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 # The one field MCP receipts carry that the CLI's don't: the PDF's host path
 # and whether it exists, which needs the store opened.
 _MCP_ONLY_RECEIPT_FIELDS = {"file"}
+# The one envelope field only the MCP tool carries: the receipt read
+# contract's version. The CLI's JSON isn't under that contract.
+_MCP_ONLY_ENVELOPE_FIELDS = {"contract_version"}
 
 
 def _json(config_file: Path, *args: str) -> Any:
@@ -95,7 +98,7 @@ class TestDriftFromMcp:
         self, config_file: Path, paging: tuple[str, ...]
     ) -> None:
         data = _json(config_file, "search", *paging)
-        assert set(data) == set(SearchResult.model_fields)
+        assert set(data) == set(SearchResult.model_fields) - _MCP_ONLY_ENVELOPE_FIELDS
         for item in data["receipts"]:
             assert set(item) == set(ReceiptOut.model_fields) - _MCP_ONLY_RECEIPT_FIELDS
 
@@ -107,9 +110,11 @@ class TestDriftFromMcp:
         placeholder = {"path": "/unused", "exists": False}
         with_file = {
             **data,
+            "contract_version": 1,
             "receipts": [{**r, "file": placeholder} for r in data["receipts"]],
         }
         dumped = SearchResult.model_validate(with_file).model_dump(mode="json")
+        del dumped["contract_version"]
         for r in dumped["receipts"]:
             del r["file"]
         assert dumped == data

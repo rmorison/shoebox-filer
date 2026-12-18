@@ -341,7 +341,7 @@ ID                                     Date         Vendor               Order  
 
 ### JSON Output
 
-Use `--output json` for machine-readable output. It is the same page envelope as the MCP [`search_receipts`](#mcp) tool's, with the same field names and meanings:
+Use `--output json` for machine-readable output. It is the same page envelope as the MCP [`search_receipts`](#mcp) tool's, with the same field names and meanings, except `contract_version`, which only the MCP tool carries:
 
 - `receipts`: the receipts on the page, in the order above.
 - `total`: how many receipts match the filters, on every page.
@@ -1053,10 +1053,12 @@ All seven tools are read-only. The four receipt tools are below; the three state
 
 | Tool | Inputs | Returns |
 |---|---|---|
-| `search_receipts` | `vendor` (substring), `amount`, `amount_min`, `amount_max`, `date_from`, `date_to`, `source`, `order_number` (exact), `last4` (four digits), `payer` (substring), `kind` (a list of kinds; default every kind), `include_merged` (default false) (all optional); `limit` (1-200, default 50); `offset` (default 0) | `{receipts, total, limit, offset, next_offset}`. `amount` can't be combined with `amount_min`/`amount_max`. Each receipt carries the [order number and payment](#order-number-and-payment) fields, `kind`, `signed_amount`, `refund_of`, `refunded` and `net_paid` ([Kinds and totals](#kinds-and-totals)), and `provenance`, `suspected_duplicate_of`, `merged_into_id` and `merged_at` ([duplicates](#duplicates)). Merged receipts are left out unless `include_merged`. |
-| `get_receipt` | `receipt_id` | One receipt. An unknown ID or a malformed UUID is a tool error. |
+| `search_receipts` | `vendor` (substring), `amount`, `amount_min`, `amount_max`, `date_from`, `date_to`, `source`, `order_number` (exact), `last4` (four digits), `payer` (substring), `kind` (a list of kinds; default every kind), `include_merged` (default false) (all optional); `limit` (1-200, default 50); `offset` (default 0) | `{contract_version, receipts, total, limit, offset, next_offset}`. `amount` can't be combined with `amount_min`/`amount_max`. Each receipt carries the [order number and payment](#order-number-and-payment) fields, `kind`, `signed_amount`, `refund_of`, `refunded` and `net_paid` ([Kinds and totals](#kinds-and-totals)), and `provenance`, `suspected_duplicate_of`, `merged_into_id` and `merged_at` ([duplicates](#duplicates)). Merged receipts are left out unless `include_merged`. |
+| `get_receipt` | `receipt_id` | One receipt, with `contract_version`. An unknown ID is refused with `not_found`, a malformed UUID with `invalid_id`. |
 | `get_receipt_file` | `receipt_id`, `include_content` (default false) | `{receipt_id, path, size_bytes, mime_type, content_included, content_omitted_reason}`, plus the PDF as an embedded resource when content is asked for and fits the size limit |
 | `list_failures` | `limit`, `offset`, `status` (`failed`, the default, or `link-only`) | `{failures, total, limit, offset, next_offset}`, as `failures --output json` gives for that status, newest first. A link-only entry carries `receipt_link`, an unverified link from the email that may carry a personal token; the consumer agent must not fetch it automatically |
+
+`search_receipts` and `get_receipt` follow the [receipt read contract](../engineering/designs/receipt-read-contract.md), version 1: it names the fields a client can rely on, their formats, the paging and the error codes. Each result carries `contract_version`. A refused call is an error whose message starts with a code, `not_found`, `invalid_id` or `invalid_argument`, then `: ` and a message; for an unknown ID it is `not_found: Receipt not found: <id>`.
 
 Each receipt is the `show --output json` record plus `file: {path, exists}`. `path` is the PDF's absolute path on the host running the server. The `source` filter is an exact match on `source_name`. Results carry no file content; only `get_receipt_file` returns content.
 
