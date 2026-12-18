@@ -298,9 +298,11 @@ class TestResults:
 class TestBuiltAsTheSdkBuildsIt:
     """The result is what the SDK made from the bare model, plus the version.
 
-    Independent of the golden: the bare model is rebuilt from the result,
+    The bare model is rebuilt from the result's own structured content,
     serialised as the SDK serialises a returned model, and compared byte for
-    byte with the text once the version's line is taken out.
+    byte with the text once the version's line is taken out. So this checks
+    shape, field order and serialisation independently of the golden; the
+    values themselves are pinned by the golden alone.
     """
 
     @pytest.mark.usefixtures("db")
