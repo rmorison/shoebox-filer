@@ -1528,9 +1528,16 @@ From the release with receipt migrations 000023 and 000024, `serve` can read ban
 
 **1. Upgrade.** [8.1](#81-upgrade), with its database dump first. Its migration step applies 000023 (the statement tables) and 000024 (their grants). Check both are applied, as 8.1 does.
 
-**2. Create the folder.** A new Google Drive folder, readable by the account behind `GDRIVE_TOKEN_JSON`, that no other source reads. Note its folder ID.
+**2. Decide whether statement originals stay in the Dropbox mirror.** Do this before any statement source is added. Each statement original is the unmasked PDF, and the scheduler's mirror copies it to Dropbox within 15 minutes and never deletes it there (see **Originals** below). The operator chooses:
 
-**3. Add the source.** In `deploy/receipt-index.yaml`, add this source under `sources:` and set its folder ID. That file is your own copy, made at provisioning, and `git pull` doesn't change it; the same block, commented out, is in `deploy/example.receipt-index.yaml`:
+- **Keep them in the mirror**, as receipt originals are, so that [8.3](#83-disaster-recovery-from-dropbox) can recover the original a later `statements rerun` needs.
+- **Exclude them.** That needs its own change to `deploy/crontab` and to this guide first. 8.3 then restores no statement original; each must be fetched from Drive again, if it is still there.
+
+Don't turn intake on until this is decided and, for an exclusion, that change is deployed.
+
+**3. Create the folder.** A new Google Drive folder, readable by the account behind `GDRIVE_TOKEN_JSON`, that no other source reads. Note its folder ID.
+
+**4. Add the source.** In `deploy/receipt-index.yaml`, add this source under `sources:` and set its folder ID. That file is your own copy, made at provisioning, and `git pull` doesn't change it; the same block, commented out, is in `deploy/example.receipt-index.yaml`:
 
 ```yaml
   - name: bank-statements
@@ -1542,7 +1549,7 @@ From the release with receipt migrations 000023 and 000024, `serve` can read ban
 
 Every source name must be unique, and the config is refused if the statement source's folder ID is any other source's.
 
-**4. Restart `serve`** so it picks up the source and builds the statement agents:
+**5. Restart `serve`** so it picks up the source and builds the statement agents:
 
 ```bash
 docker compose -f deploy/docker-compose.yml restart ingest
@@ -1551,7 +1558,7 @@ docker compose -f deploy/docker-compose.yml exec ingest receipt-index status
 
 `status` lists the new source as `gdrive, statements`, with its own counts. A config the loader refuses (a shared folder, a repeated name) keeps `serve` from starting: `docker compose -f deploy/docker-compose.yml logs ingest` names the error. Fix the file, or comment the source out again, and restart. If `serve` refuses to start with statement work refused, a tracing or instrumentation module is loaded in the container: see [8.10](#810-error-reporters-and-debug-logging).
 
-**5. Try two or three statements first.** Drop them in the folder, wait a few minutes, then:
+**6. Try two or three statements first.** Drop them in the folder, wait a few minutes, then:
 
 ```bash
 docker compose -f deploy/docker-compose.yml exec scheduler receipt-index statements list
@@ -1560,7 +1567,7 @@ docker compose -f deploy/docker-compose.yml exec scheduler receipt-index stateme
 
 Check each status, and for any account held, its failure class ([Troubleshooting](troubleshooting.md#statements)). Only then drop the backlog. Each statement costs about a cent or two of model calls; `statements rerun <statement-id>` without `--yes` shows the current revision's tokens, with no model call and no write.
 
-**6. Tell the ledger** the contract is live. It reads through the MCP server's statement tools under the [statement read contract](../engineering/designs/statement-read-contract.md).
+**7. Tell the ledger** the contract is live. It reads through the MCP server's statement tools under the [statement read contract](../engineering/designs/statement-read-contract.md).
 
 **Originals.** Each statement's PDF is kept write-once in the store, under `data/receipts/originals/`, and the file stays in Drive. The PDF is unmasked: it carries the full account and card numbers. The scheduler's Dropbox mirror (`rclone copy` of `data/receipts`, every 15 minutes) copies it to Dropbox with every other original, and `rclone copy` never deletes there. `statements file <statement-id>` prints its path as the container sees it (`/app/data/receipts/...`, which is `data/receipts/...` in the clone), and records that in the [access log](#102-the-access-log) first. The access log is a record, not a barrier: anything that can read `data/receipts` on the host can read the originals without it.
 

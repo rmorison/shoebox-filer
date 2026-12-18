@@ -634,6 +634,8 @@ The user docs say plainly that a statement with only an owner password is read, 
 
 **As built (operator sign-off, 2026-12-17):** the server deployment guide gains 8.11, turning on statement intake (rollout and the rollback order). Drift, signed off: `docs/user/troubleshooting.md` gains a Statements part (held, rejected, failed and withheld), `docs/README.md` indexes both statement documents, the server deployment guide and the roadmap, and the product spec's Future list says matching and accounting integration are the ledger's. The read contract and the CLI reference's `statements` section are linked, not edited. This plan is marked completed.
 
+**Statement originals in the Dropbox mirror (operator decision, 2026-12-18).** U9's doc review found that the scheduler's `rclone copy` of `data/receipts` sends each statement original, the unmasked PDF, to Dropbox, where it is never deleted; nothing earlier in this plan said so. The operator left the choice open (keep them, as receipt originals are kept, or exclude them by a separate crontab and runbook change). The docs state the fact, and 8.11 makes that decision a step before any statement source is added: intake stays off until it is made.
+
 ---
 
 ## Testing Strategy
