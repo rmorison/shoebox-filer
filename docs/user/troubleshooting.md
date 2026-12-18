@@ -167,8 +167,8 @@ A held statement serves none of its lines, or serves only its clean accounts' li
 
 - `does_not_foot`: the beginning balance plus the extracted lines differs from the ending balance; the difference and pages say where to look.
 - `date_out_of_period`, `balance_chain_break`, `totals_mismatch`: a line's date, a printed running balance or a printed total disagrees with the lines.
-- `empty_account`: no lines and unequal balances, or a loan with no printed figure. It also holds the statement as `dropped_account`.
-- `undated`: a line's date has no year and the period doesn't place it.
+- `empty_account`: a deposit or card account with no lines that isn't dormant (beginning and ending balances printed and equal), or a loan with no printed figure. It also holds the statement as `dropped_account`.
+- `undated`: a line's date has no year and there is no period to place it in, or it fits more than one year of a long period.
 - `no_beginning_balance`, `no_ending_balance`: the statement prints none for the account. It stays held; a balance is never carried over from the previous statement.
 - `too_many_lines`: the account is too long for one model call. It stays held.
 - `dropped_account` or `account_count_mismatch` on the statement: the account list can't be trusted, so every account is held, each keeping its own class.
