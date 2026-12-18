@@ -24,8 +24,7 @@ services:
       - "${GREENMAIL_SMTP_PORT:-3025}:3025"
       - "${GREENMAIL_IMAP_PORT:-3143}:3143"
     healthcheck:
-      # nc available locally; CI uses bash /dev/tcp (nc missing in GreenMail image)
-      test: ["CMD-SHELL", "nc -z localhost 3143"]
+      test: ["CMD", "bash", "-c", "</dev/tcp/localhost/3143"]
       interval: 5s
       timeout: 5s
       retries: 5
