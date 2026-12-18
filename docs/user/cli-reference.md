@@ -1113,15 +1113,26 @@ Register the command with your MCP client. Most clients take a JSON entry like t
 }
 ```
 
-**Production.** The client launches the server **as the account that holds the production credentials**: over SSH as the deploy user, inside the scheduler container, the same way `scripts/receipt-search` reaches it. The container already has `RECEIPT_INDEX_MCP_DATABASE_URL` and `RECEIPT_INDEX_MCP_ACCESS_LOG` from the one-time setup in [Server Deployment](server-deployment.md#10-read-only-mcp-server).
+**Production.** The client launches the server **as the account that holds the production credentials**: over SSH as the deploy user, inside the scheduler container. The container already has `RECEIPT_INDEX_MCP_DATABASE_URL` and `RECEIPT_INDEX_MCP_ACCESS_LOG` from the one-time setup in [Server Deployment](server-deployment.md#10-read-only-mcp-server).
+
+An agent's client uses its own key, restricted on the server to the MCP command as that section describes, never an ordinary key. Give the key its own SSH host alias on the client's machine, so ssh offers that key and no other:
+
+```
+Host receipt-mcp
+    HostName <server>
+    User <deploy user>
+    IdentityFile ~/.ssh/<agent key>
+    IdentitiesOnly yes
+```
+
+Then register the alias. The server runs the forced command whatever the client asks for, so no command follows it:
 
 ```json
 {
   "mcpServers": {
     "receipt-index": {
       "command": "ssh",
-      "args": ["receipt-server", "docker", "compose", "-p", "receipt-index",
-               "exec", "-T", "scheduler", "receipt-index", "mcp"]
+      "args": ["receipt-mcp"]
     }
   }
 }

@@ -18,6 +18,7 @@ This is the canonical operations document for the always-on deployment — provi
 8. [Routine operations](#8-routine-operations)
 9. [Searching from the laptop](#9-searching-from-the-laptop)
 10. [Read-only MCP server](#10-read-only-mcp-server)
+11. [Sharing the account with another service](#11-sharing-the-account-with-another-service)
 
 ---
 
@@ -1556,7 +1557,17 @@ Anything the CLI can do is available this way. Leave ingest to `serve`, the `ing
 
 ## 10. Read-only MCP server
 
-`receipt-index mcp` serves the index to MCP clients (agents) over stdio, read-only. See [CLI Reference: mcp](cli-reference.md#mcp) for the tools and for registering it with a client. In production the client launches it **as the account that holds the production credentials**: it SSHes in as the deploy user and execs into the scheduler container, the same route `scripts/receipt-search` takes.
+`receipt-index mcp` serves the index to MCP clients (agents) over stdio, read-only. See [CLI Reference: mcp](cli-reference.md#mcp) for the tools and for registering it with a client. In production the client launches it **as the account that holds the production credentials**: it SSHes in as the deploy user, with a key restricted to one command, which runs the server in the scheduler container.
+
+**Every agent's key is restricted.** Register an agent's MCP client with its own key, through an SSH host alias with `IdentitiesOnly yes` so the client offers no other ([CLI Reference: mcp](cli-reference.md#mcp)), and give that key a line of this shape in the account's `~/.ssh/authorized_keys`:
+
+```
+restrict,from="<client source address>",command="docker compose -p receipt-index exec -T scheduler receipt-index mcp" ssh-ed25519 AAAA... <client-name>
+```
+
+`restrict` turns off forwarding and a terminal, `from=` accepts the key only from the client's address, and sshd runs the forced command whatever the client asks for. The client runs that one command and doesn't work in the account. An ordinary key is for the operator's own login only, and is never given to an agent. [11.5](#115-how-the-ledger-reaches-this-service) explains each option and how to read the `from=` address from sshd's log. The ledger on a shared account has its own key of this shape there.
+
+The forced command is this, which the operator can also run by hand over an ordinary login to check it:
 
 ```bash
 ssh receipt-server docker compose -p receipt-index exec -T scheduler receipt-index mcp
@@ -1605,11 +1616,13 @@ docker compose -f deploy/docker-compose.yml up -d scheduler
 docker compose -f deploy/docker-compose.yml run --rm -T --entrypoint receipt-index scheduler mcp </dev/null; echo "exit=$?"
 ```
 
-`exec` needs a running scheduler, so an MCP client connecting over SSH uses the same one-off form in place of the command in [section 10](#10-read-only-mcp-server). `run` reads the compose file, so it runs from the clone:
+`exec` needs a running scheduler. While it stays stopped, an agent client's key forces the same one-off form in place of the command in [section 10](#10-read-only-mcp-server). `run` reads the compose file, so the forced command runs it from the clone:
 
-```bash
-ssh receipt-server 'cd ~/receipt-index && docker compose -f deploy/docker-compose.yml run --rm -T --entrypoint receipt-index scheduler mcp'
 ```
+restrict,from="<client source address>",command="cd ~/receipt-index && docker compose -p receipt-index -f deploy/docker-compose.yml run --rm -T --entrypoint receipt-index scheduler mcp" ssh-ed25519 AAAA... <client-name>
+```
+
+Put the `exec` form back once the scheduler runs. The ledger's key on a shared account stays as it is: its calls fail until the scheduler runs ([11.5](#115-how-the-ledger-reaches-this-service)).
 
 **5. Check it.** Run the startup check with stdin closed, so the server starts and exits at once:
 
@@ -1630,3 +1643,86 @@ The log is small and isn't rotated. Read it with:
 ```bash
 tail -n 20 data/mcp-logs/mcp-access.jsonl
 ```
+
+---
+
+## 11. Sharing the account with another service
+
+A second service, the ledger, runs on the same server under the same account as this one, and shares its Docker daemon. On [rootless Docker](#rootless-docker) that means the same user service, the same `rootless` context and the same linger. This section says what is shared and what each service leaves alone. The ledger's own runbook is a separate document.
+
+**No coding agent ever works in this account.** That is the operator's condition for sharing it. Agents work only in development accounts. Every agent's key into the account is restricted, with `restrict`, `from=` and a forced command that runs the MCP server ([section 10](#10-read-only-mcp-server), [11.5](#115-how-the-ledger-reaches-this-service)), so an agent's MCP client runs that one command and doesn't work in the account. An ordinary key is for the operator's own login only, and is never given to an agent.
+
+### 11.1 What belongs to the other service
+
+Leave these alone. Don't stop, remove, rename or edit them:
+
+- the Compose project `footing-ledger-ops`, with its containers, networks and volumes;
+- the systemd user timers `footing-ledger-backup`, `footing-ledger-refresh`, `footing-ledger-poll` and `footing-ledger-sync`, and the unit `footing-ledger@.service`;
+- the ledger's own clone and files in the home directory.
+
+Anything that acts on the whole daemon or the whole user session acts on both services. Restarting the Docker daemon (`systemctl --user restart docker` on rootless Docker, `sudo systemctl restart docker` otherwise), or turning off linger, stops the ledger as well as this service.
+
+### 11.2 What belongs to this service
+
+Read from `deploy/docker-compose.yml`. The other service avoids these names and ports:
+
+| Resource | This service's |
+|---|---|
+| Compose project | `receipt-index` (the file's `name:`) |
+| Containers | `receipt-index-db-1`, `receipt-index-scheduler-1`, `receipt-index-ingest-1`, one-off `receipt-index-scheduler-run-<id>` containers from this guide's `docker compose run --rm` commands, and short-lived, randomly named `busybox` containers from its `docker run --rm` commands ([rootless Docker](#rootless-docker)) |
+| Network | none declared, so Compose's default, `receipt-index_default` |
+| Published host port | `127.0.0.1:15432` (the database, loopback only); nothing else. A `POSTGRES_HOST_PORT` in Compose's environment overrides the port ([11.3](#113-compose-commands-project-by-name-never-by-environment)) |
+| Named volume | `pgdata`, on the daemon `receipt-index_pgdata` |
+| Bind mounts | under the clone root: `data/receipts`, `data/backups`, `data/mcp-logs`, `rclone-config`, and files in `deploy/` |
+| Images | `receipt-index`, built locally, `postgres:18`, and `busybox` on rootless Docker |
+
+Image tags aren't scoped to a Compose project: every tag is daemon-wide. A build in the other service that tagged an image `receipt-index` would replace this one's. Public images such as `postgres:18` may be used by both services, so neither removes one without checking that the other service doesn't use it. A check of containers isn't enough: the ledger's timers may use images that have no container between runs, as this service's `busybox` runs do.
+
+### 11.3 Compose commands: project by name, never by environment
+
+**Never export `COMPOSE_PROJECT_NAME` in this account**: not in a shell startup file, not in an SSH command's environment, and not in a `.env` Compose reads. Compose takes the project name from `-p` first, then from `COMPOSE_PROJECT_NAME`, and only then from the file's `name:`. So an exported value overrides `name: receipt-index`, even for the `-f deploy/docker-compose.yml` commands in this guide, and sends every Compose command, `up -d`, `stop`, `down`, `run` and `exec` among them, to the other project. Under the other project's name, `up -d` would replace any of its services that share a name with this file's, such as `db`, with this file's settings, and `down -v` would remove its volumes. The ledger's own scripts refuse to run while it names another project.
+
+**Don't export `POSTGRES_HOST_PORT` in this account either.** The compose file reads it from the environment for the database's published port, so a value set for anything else moves this service's database on its next `up -d`, while `MIGRATION_DATABASE_URL` in `.env.db`, which `make migrate-up` uses, still names the old port.
+
+The commands in this guide are correct while neither variable is set. Where in doubt, add `-p receipt-index`, which wins over `COMPOSE_PROJECT_NAME`. Nothing on the command line in this guide overrides `POSTGRES_HOST_PORT`. Always add `-p receipt-index` to the one command in this guide that deletes a volume, `down -v` in [4.2](#42-start-only-the-database).
+
+### 11.4 No Docker-wide clean-up
+
+Neither service's runbook may use a command that cleans up across the whole daemon: no `docker system prune`, `docker container prune`, `docker network prune`, `docker image prune -a` or `docker volume prune`, with or without `-a`/`--all` or `--volumes`. A stopped container, or a network, volume or image no container uses (for example after a project's `down`), may belong to the other service, and those commands would remove it.
+
+Plain `docker image prune`, without `-a`, is the one exception. It removes only dangling images, which no tag names and no container uses, such as this service's old images after a rebuild in [8.1](#81-upgrade). It removes the other service's dangling images too, but those are unnamed and unused, so neither service loses an image it runs or names by tag. A script that keeps an old build for a rollback must tag it: an image kept only by ID is dangling, and is pruned.
+
+Clean up by project only:
+
+```bash
+docker compose -p receipt-index -f deploy/docker-compose.yml down
+```
+
+`down` stops and removes this project's containers and network, so it takes the service down: ingest, the schedule and the ledger's route in all stop until the next `up -d`. Use it only when you mean that. With `-v` it would also remove `pgdata`, the database, so never add `-v` unless that is what you mean too. Day-to-day work leaves nothing to clean up: this guide's one-off containers use `run --rm`, which removes them.
+
+### 11.5 How the ledger reaches this service
+
+Only through the read-only MCP server ([section 10](#10-read-only-mcp-server)). The ledger's MCP client runs with no Docker socket, so this key is its only route to this service. It connects over SSH to the server's own address with a key that can run one command and nothing else. Its line in this account's `~/.ssh/authorized_keys` has this shape:
+
+```
+restrict,from="<ledger source address>",command="docker compose -p receipt-index exec -T scheduler receipt-index mcp" ssh-ed25519 AAAA... ledger-mcp
+```
+
+`restrict` turns off port, agent and X11 forwarding and a terminal, among others. `from=` accepts the key only from the address the ledger connects from, and refuses every other, so a wrong address locks the ledger out. Write addresses, not host names: with sshd's default `UseDNS no`, a host name never matches. Which address sshd sees depends on the setup, so read it from the log rather than guessing:
+
+- **Get the address before the key is in place.** Let the ledger try once while its key isn't in `authorized_keys` yet. The attempt fails, and sshd logs its source address at the default log level, in a line such as `Connection closed by authenticating user ... <address> port ... [preauth]` (`sudo journalctl -u ssh`). Then install the line with that address.
+- **Rootless Docker.** The address depends on the network driver and its settings. It may be the host's own address or `127.0.0.1`. Use the one in the log.
+- **Rootful Docker.** The address is the ledger container's on its bridge network, which can change when the container is recreated. Pin that network's subnet in the ledger's compose file and write it as a CIDR. A CIDR admits every container on that network, so it is a weaker pin, though each still needs the private key.
+
+`command=` runs the MCP server whatever the client asks for. The ledger holds no database login of its own: the MCP server uses this service's read login. The MCP server runs inside this service's scheduler container, which has no Docker socket mounted.
+
+The forced command runs through the account's non-interactive shell, which may not read a shell startup file. On [rootless Docker](#rootless-docker) it finds the daemon through the `rootless` context that `docker context use rootless` saved, not through a `DOCKER_HOST` set in a startup file.
+
+The forced command names the Compose project `receipt-index` and the service `scheduler`. Renaming either breaks it, so a change that renames one updates this line in the same step. Otherwise leave the line alone: it is the ledger's only way in. The command needs a running scheduler: while it is stopped, as during an [upgrade](#81-upgrade), the ledger's MCP calls fail until it is back up.
+
+### 11.6 Two rules for changes to this service
+
+The shared account is safe only while both hold:
+
+- **No change gives a container control of the Docker daemon or the host.** That means no Docker socket mounted into a container, and nothing equivalent: no `privileged: true`, `pid: host`, `ipc: host`, `userns_mode: host` or `network_mode: host`; no added capabilities (`cap_add`), `devices:`, or disabled confinement such as `security_opt: [seccomp:unconfined]` or `apparmor:unconfined`; on rootful Docker, no `docker` group added alongside a mounted socket; no bind mount of the daemon's runtime directory (on rootless Docker, under `$XDG_RUNTIME_DIR`) or its data root; and no bind mount of any path outside the clone root that the account owns, `~/.ssh` and `~/.config/systemd/user` among them. A container that can write `~/.ssh` can rewrite the ledger's key line (11.5), and on rootless Docker `~/.config/systemd/user` holds the daemon's own unit. Each of these either controls the daemon or reaches past the container into what the account can reach, and with it the other service's containers, volumes, files, ports and networks. On rootless Docker that is everything the account can reach rather than root on the host, which is still both services.
+- **No change gives the extraction model tools.** Tools here means anything the model can call or run: tool or function calling, MCP servers, or code execution on the extraction agent ([ADR-0002](../engineering/adr/0002-llm-extraction-via-pydantic-ai.md)). The model reads untrusted email and documents. Without tools, all it can do is return the structured result the service validates.
