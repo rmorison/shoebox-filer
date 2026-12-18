@@ -1666,7 +1666,7 @@ Read from `deploy/docker-compose.yml`. The other service avoids these names and 
 | Bind mounts | under the clone root: `data/receipts`, `data/backups`, `data/mcp-logs`, `rclone-config`, and files in `deploy/` |
 | Images | `receipt-index`, built locally, `postgres:18`, and `busybox` on rootless Docker |
 
-Image tags aren't scoped to a Compose project: every tag is daemon-wide. A build in the other service that tagged an image `receipt-index` would replace this one's. Public images such as `postgres:18` may be used by both services, so neither removes one without checking that the other service doesn't use it. A check of containers isn't enough: the ledger's timers and this service's `busybox` runs use images that have no container between runs.
+Image tags aren't scoped to a Compose project: every tag is daemon-wide. A build in the other service that tagged an image `receipt-index` would replace this one's. Public images such as `postgres:18` may be used by both services, so neither removes one without checking that the other service doesn't use it. A check of containers isn't enough: the ledger's timers may use images that have no container between runs, as this service's `busybox` runs do.
 
 ### 11.3 Compose commands: project by name, never by environment
 
@@ -1680,7 +1680,7 @@ The commands in this guide are correct while neither variable is set. Where in d
 
 Neither service's runbook may use a command that cleans up across the whole daemon: no `docker system prune`, `docker container prune`, `docker network prune`, `docker image prune -a` or `docker volume prune`, with or without `-a`/`--all` or `--volumes`. A stopped container, or a network, volume or image no container uses (for example after a project's `down`), may belong to the other service, and those commands would remove it.
 
-Plain `docker image prune`, without `-a`, is the one exception. It removes only dangling images, which no tag names and no container uses, such as this service's old images after a rebuild in [8.1](#81-upgrade). It removes the other service's dangling images too, but those are unnamed and unused, so neither service loses an image it runs or names by tag. A script that runs an old build by image ID, for a rollback, tags it first.
+Plain `docker image prune`, without `-a`, is the one exception. It removes only dangling images, which no tag names and no container uses, such as this service's old images after a rebuild in [8.1](#81-upgrade). It removes the other service's dangling images too, but those are unnamed and unused, so neither service loses an image it runs or names by tag. A script that keeps an old build for a rollback must tag it: an image kept only by ID is dangling, and is pruned.
 
 Clean up by project only:
 
@@ -1698,10 +1698,10 @@ Only through the read-only MCP server ([section 10](#10-read-only-mcp-server)). 
 restrict,from="<ledger source address>",command="docker compose -p receipt-index exec -T scheduler receipt-index mcp" ssh-ed25519 AAAA... ledger-mcp
 ```
 
-`restrict` turns off port, agent and X11 forwarding and a terminal, among others. `from=` accepts the key only from the address the ledger connects from, and refuses every other, so a wrong address locks the ledger out. Write addresses, not host names, which go through reverse DNS. Which address sshd sees depends on the setup, so read it from the log rather than guessing:
+`restrict` turns off port, agent and X11 forwarding and a terminal, among others. `from=` accepts the key only from the address the ledger connects from, and refuses every other, so a wrong address locks the ledger out. Write addresses, not host names: with sshd's default `UseDNS no`, a host name never matches. Which address sshd sees depends on the setup, so read it from the log rather than guessing:
 
 - **Get the address before the key is in place.** Let the ledger try once while its key isn't in `authorized_keys` yet. The attempt fails, and sshd logs its source address at the default log level, in a line such as `Connection closed by authenticating user ... <address> port ... [preauth]` (`sudo journalctl -u ssh`). Then install the line with that address.
-- **Rootless Docker.** The address varies with the network driver: with slirp4netns, a connection through its loopback gateway arrives as `127.0.0.1`; with pasta, or to the host's real address, it arrives as the host's address.
+- **Rootless Docker.** The address depends on the network driver and its settings. It may be the host's own address or `127.0.0.1`. Use the one in the log.
 - **Rootful Docker.** The address is the ledger container's on its bridge network, which can change when the container is recreated. Pin that network's subnet in the ledger's compose file and write it as a CIDR. A CIDR admits every container on that network, so it is a weaker pin, though each still needs the private key.
 
 `command=` runs the MCP server whatever the client asks for. The ledger holds no database login of its own: the MCP server uses this service's read login. The MCP server runs inside this service's scheduler container, which has no Docker socket mounted.
