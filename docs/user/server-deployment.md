@@ -1559,7 +1559,7 @@ Anything the CLI can do is available this way. Leave ingest to `serve`, the `ing
 
 `receipt-index mcp` serves the index to MCP clients (agents) over stdio, read-only. See [CLI Reference: mcp](cli-reference.md#mcp) for the tools and for registering it with a client. In production the client launches it **as the account that holds the production credentials**: it SSHes in as the deploy user, with a key restricted to one command, which runs the server in the scheduler container.
 
-**Every agent's key is restricted.** Register an agent's MCP client with its own key, and give that key a line of this shape in the account's `~/.ssh/authorized_keys`:
+**Every agent's key is restricted.** Register an agent's MCP client with its own key, through an SSH host alias with `IdentitiesOnly yes` so the client offers no other ([CLI Reference: mcp](cli-reference.md#mcp)), and give that key a line of this shape in the account's `~/.ssh/authorized_keys`:
 
 ```
 restrict,from="<client source address>",command="docker compose -p receipt-index exec -T scheduler receipt-index mcp" ssh-ed25519 AAAA... <client-name>
@@ -1616,13 +1616,13 @@ docker compose -f deploy/docker-compose.yml up -d scheduler
 docker compose -f deploy/docker-compose.yml run --rm -T --entrypoint receipt-index scheduler mcp </dev/null; echo "exit=$?"
 ```
 
-`exec` needs a running scheduler. While it stays stopped, an agent's key forces the same one-off form in place of the command in [section 10](#10-read-only-mcp-server). `run` reads the compose file, so the forced command runs it from the clone:
+`exec` needs a running scheduler. While it stays stopped, an agent client's key forces the same one-off form in place of the command in [section 10](#10-read-only-mcp-server). `run` reads the compose file, so the forced command runs it from the clone:
 
 ```
 restrict,from="<client source address>",command="cd ~/receipt-index && docker compose -p receipt-index -f deploy/docker-compose.yml run --rm -T --entrypoint receipt-index scheduler mcp" ssh-ed25519 AAAA... <client-name>
 ```
 
-Put the `exec` form back once the scheduler runs.
+Put the `exec` form back once the scheduler runs. The ledger's key on a shared account stays as it is: its calls fail until the scheduler runs ([11.5](#115-how-the-ledger-reaches-this-service)).
 
 **5. Check it.** Run the startup check with stdin closed, so the server starts and exits at once:
 
