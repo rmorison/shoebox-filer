@@ -18,6 +18,7 @@ This is the canonical operations document for the always-on deployment — provi
 8. [Routine operations](#8-routine-operations)
 9. [Searching from the laptop](#9-searching-from-the-laptop)
 10. [Read-only MCP server](#10-read-only-mcp-server)
+11. [Sharing the account with another service](#11-sharing-the-account-with-another-service)
 
 ---
 
@@ -1562,6 +1563,8 @@ Anything the CLI can do is available this way. Leave ingest to `serve`, the `ing
 ssh receipt-server docker compose -p receipt-index exec -T scheduler receipt-index mcp
 ```
 
+The other service on a shared account connects the same way, with a key restricted to this one command ([section 11](#11-sharing-the-account-with-another-service)).
+
 The server refuses to start unless its database role is read-only. It logs in as the read login, `receipt_index_read`, a member of `receipt_index_dev_read` only, which `db-init` creates on a new server and [8.4](#84-separate-database-logins) creates on an older one. The application's logins, `receipt_index` and `receipt_index_write`, can write, so the server refuses them.
 
 **Restart MCP clients after an upgrade that changes the tools.** A client loads the tool list and each tool's input schema when it connects, and keeps them until it restarts. Results can carry the new fields at once, but the client won't offer a new tool or filter until it restarts or reconnects to the server.
@@ -1630,3 +1633,74 @@ The log is small and isn't rotated. Read it with:
 ```bash
 tail -n 20 data/mcp-logs/mcp-access.jsonl
 ```
+
+---
+
+## 11. Sharing the account with another service
+
+A second service, the ledger, runs on the same server under the same account as this one, and shares its Docker daemon. On [rootless Docker](#rootless-docker) that means the same user service, the same `rootless` context and the same linger. This section says what is shared and what each service leaves alone. The ledger's own runbook is a separate document.
+
+**No coding agent ever works in this account.** That is the operator's condition for sharing it. Agents work only in development accounts, and reach production only through the restricted key described below.
+
+### 11.1 What belongs to the other service
+
+Leave these alone. Don't stop, remove, rename or edit them:
+
+- the Compose project `footing-ledger-ops`, with its containers, networks and volumes;
+- the systemd user timers `footing-ledger-backup`, `footing-ledger-refresh`, `footing-ledger-poll` and `footing-ledger-sync`, and the unit `footing-ledger@.service`;
+- the ledger's own clone and files in the home directory.
+
+Anything that acts on the whole daemon or the whole user session acts on both services. Restarting the Docker daemon (`systemctl --user restart docker`), or turning off linger, stops the ledger as well as this service.
+
+### 11.2 What belongs to this service
+
+Read from `deploy/docker-compose.yml`. The other service avoids these names and ports:
+
+| Resource | This service's |
+|---|---|
+| Compose project | `receipt-index` (the file's `name:`) |
+| Containers | `receipt-index-db-1`, `receipt-index-scheduler-1`, `receipt-index-ingest-1` |
+| Network | none declared, so Compose's default, `receipt-index_default` |
+| Published host port | `127.0.0.1:${POSTGRES_HOST_PORT:-15432}` (the database, loopback only); nothing else |
+| Named volume | `pgdata`, on the daemon `receipt-index_pgdata` |
+| Bind mounts | under the clone root: `data/receipts`, `data/backups`, `data/mcp-logs`, `rclone-config`, and files in `deploy/` |
+| Images | `receipt-index`, built locally, and `postgres:18` |
+
+Image tags aren't scoped to a Compose project: they are daemon-wide. A build in the other service that tagged an image `receipt-index` would replace this one's.
+
+### 11.3 Compose commands: project by name, never by environment
+
+**Never export `COMPOSE_PROJECT_NAME` in this account**: not in a shell startup file, not in an SSH command's environment, and not in a `.env` Compose reads. Compose takes the project name from `-p` first, then from `COMPOSE_PROJECT_NAME`, and only then from the file's `name:`. So an exported value overrides `name: receipt-index`, even for the `-f deploy/docker-compose.yml` commands in this guide, and sends `stop`, `up -d` or `down` to the other project. The ledger's own scripts refuse to run while it names another project.
+
+The commands in this guide are correct while the variable is unset. Where in doubt, add `-p receipt-index`, which wins over everything else.
+
+### 11.4 No Docker-wide clean-up
+
+Neither service's runbook uses a command that cleans up across the whole daemon: no `docker system prune`, `docker volume prune`, `docker container prune`, `docker network prune` or `docker image prune -a`. A stopped container, a volume no running container uses, or an image not in use at that moment may belong to the other service, and those commands would remove it.
+
+Clean up by project only:
+
+```bash
+docker compose -p receipt-index -f deploy/docker-compose.yml down
+```
+
+`down` removes this project's containers and network. With `-v` it would also remove `pgdata`, the database, so never add `-v` unless that is what you mean.
+
+### 11.5 How the ledger reaches this service
+
+Only through the read-only MCP server ([section 10](#10-read-only-mcp-server)). The ledger connects over SSH to the server's own address with a key that can run one command and nothing else. Its line in this account's `~/.ssh/authorized_keys` has this shape:
+
+```
+restrict,command="docker compose -p receipt-index exec -T scheduler receipt-index mcp" ssh-ed25519 AAAA... ledger-mcp
+```
+
+`restrict` turns off port forwarding, agent forwarding and a terminal, and `command=` runs the MCP server whatever the client asks for. The ledger holds no database login of its own: the MCP server uses this service's read login. It mounts no Docker socket.
+
+The forced command names the Compose project `receipt-index` and the service `scheduler`. Renaming either breaks it, so a change that renames one updates this line in the same step. The command needs a running scheduler: while it is stopped, as during an [upgrade](#81-upgrade), the ledger's MCP calls fail until it is back up.
+
+### 11.6 Two rules for changes to this service
+
+The shared account is safe only while both hold:
+
+- **No change mounts the Docker socket into a container.** A container with the socket controls the daemon, and with it the other service's containers and volumes.
+- **No change gives the extraction model tools.** The model reads untrusted email and documents. Without tools, all it can do is return the structured result the service validates.
