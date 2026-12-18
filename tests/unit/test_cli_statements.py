@@ -803,12 +803,48 @@ def test_a_rerun_whose_commit_the_server_refuses_wrote_nothing() -> None:
     import psycopg
 
     conn = MagicMock(name="conn")
+    conn.closed = False
     conn.execute.return_value.fetchone.return_value = {"revision": 4}
     # A refusal with an SQLSTATE: the server rolled the write back.
     conn.commit.side_effect = [None, psycopg.errors.SerializationFailure()]
     with pytest.raises(psycopg.errors.SerializationFailure):
         _rerun_to_commit(conn)
     conn.rollback.assert_called_once_with()
+
+
+def _commit_error_is_unknown(error: Exception, *, closed: bool) -> bool:
+    from receipt_index.statements import StatementCommitUnknownError
+
+    conn = MagicMock(name="conn")
+    conn.closed = closed
+    conn.execute.return_value.fetchone.return_value = {"revision": 4}
+    conn.commit.side_effect = [None, error]
+    try:
+        _rerun_to_commit(conn)
+    except StatementCommitUnknownError:
+        return True
+    except type(error):
+        return False
+    raise AssertionError("the commit error was swallowed")
+
+
+# The server ended the session: the commit record can already be durable (a
+# crash of another backend, a shutdown during a synchronous-replication wait).
+@pytest.mark.parametrize(
+    "error", ["AdminShutdown", "CrashShutdown", "ConnectionFailure"]
+)
+def test_a_commit_ended_with_the_session_is_unknown(error: str) -> None:
+    import psycopg
+
+    assert _commit_error_is_unknown(getattr(psycopg.errors, error)(), closed=False)
+
+
+def test_a_commit_that_leaves_the_connection_closed_is_unknown() -> None:
+    import psycopg
+
+    refused = psycopg.errors.SerializationFailure
+    assert _commit_error_is_unknown(refused(), closed=True)
+    assert not _commit_error_is_unknown(refused(), closed=False)
 
 
 def test_rerun_says_a_cut_off_commit_may_have_written(
@@ -832,6 +868,7 @@ def test_a_revision_missing_at_read_back_names_the_written_revision(
 ) -> None:
     with (
         _rerun_yes(RerunOutcome(3, 4, 99), {None: _REVISION, 4: None}),  # type: ignore[dict-item]
+        # Only the old exit path asked; it made that path print "no revision".
         patch("receipt_index.statement_repository.statement_exists", return_value=True),
     ):
         result = _invoke(config_file, "rerun", _ID, "--yes")
