@@ -43,7 +43,7 @@ store the original ──► record it ──► check and read the PDF, page by
           MCP read tools (the ledger)  ·  receipt-index statements (the operator)
 ```
 
-Every run, a rejection included, writes one revision. Nothing a run writes is changed later: a new run appends a new revision and makes it current.
+Every run that reaches an outcome, a rejection included, writes one revision. An item error (a model or schema error, a read timeout, a Drive error) writes none and is retried. Nothing a run writes is changed later: a new run appends a new revision and makes it current.
 
 ## Intake
 
@@ -110,9 +110,9 @@ The mask over-cuts by design (long reference numbers, some dates). Its known lim
 
 Pure functions (`statement_gates.py`) turn the first pass and the account extractions into statuses. Each account gets the first failure class that applies:
 
-1. `empty_account`: a deposit or card account with no lines that isn't dormant (equal printed balances), or a loan with no printed figure;
-2. `no_beginning_balance`, `no_ending_balance`;
-3. `too_many_lines`: its call hit the output ceiling;
+1. `too_many_lines`: its call hit the output ceiling. Nothing was read, so no other gate runs, and the account doesn't count as dropped;
+2. `empty_account`: a deposit or card account with no lines that isn't dormant (equal printed balances), or a loan with no printed figure;
+3. `no_beginning_balance`, `no_ending_balance`;
 4. `undated`: a posted date that can't be placed in a year;
 5. `does_not_foot`: beginning balance plus lines isn't the ending balance, to the cent; the difference is kept;
 6. `date_out_of_period`: a posted date outside the account's period, with 7 days' grace before it on card lines;
@@ -124,7 +124,7 @@ An account with none of these is `clean`; a loan account with figures is `figure
 The statement then gets one status:
 
 - `rejected`: not an extractable statement (above);
-- `held`, with the first hold reason that applies: `no_accounts`, `dropped_account` (an account came back `empty_account`, for instance one the first pass listed that the call found nothing for), `account_count_mismatch` (the printed count disagrees with the list), `no_usable_account`. The first three mark every account `held_by_statement`, and each keeps its own class;
+- `held`, with the first hold reason that applies: `no_accounts`, `dropped_account` (a listed account came back `empty_account`: the call found nothing for it, or its pages lie past the document's), `account_count_mismatch` (the printed count disagrees with the list), `no_usable_account`. The first three mark every account `held_by_statement`, and each keeps its own class;
 - `incomplete`: some accounts usable and some held;
 - `complete`: every account clean or a loan with figures.
 
@@ -146,7 +146,7 @@ Migrations 000023 (tables) and 000024 (grants) add, in the `receipt` schema:
 - **Append-only.** Triggers refuse an update or delete of a revision, account or line, and an account or line added to a revision an earlier transaction wrote. A statement's current revision only moves forward.
 - **One counter.** A revision's number and a statement's `change_seq` both come from one counter, drawn by triggers. Each new value is the greater of the last plus one and the current time in microseconds, so the counter never goes backwards, not even after an older backup is restored. Drawing a value takes a row lock on the counter, the feed lock, held to commit, so writers commit in counter order and a client that has read up to *n* has seen everything below it.
 - **Short writes.** The PDF read and every model call run before the transaction opens. The transaction writes the revision, accounts, clean lines, statement row, source row and the `ingest_log` success, then commits.
-- **The original** is stored write-once under `originals/` and recorded in its own short transaction as soon as it is stored, so a run that fails later is retried without storing the file again.
+- **The original** is stored write-once under `originals/` and recorded in its own short transaction as soon as it is stored, so a run that fails later is retried without storing the file again. It is the unmasked PDF. In the production stack the scheduler's `rclone copy` mirrors the whole store, `originals/` included, to Dropbox every 15 minutes, and never deletes there; the nightly and monthly database dumps are mirrored too.
 - **Grants.** The write login may insert business columns only, update four columns of `statements`, and call the counter's functions; it can't set the counter. The read role (the MCP server's) has `SELECT` only, and the server refuses to start if it can't read a statement table or can write one.
 
 ## Retries and failures
@@ -160,17 +160,17 @@ Migrations 000023 (tables) and 000024 (grants) add, in the `receipt` schema:
 ## Reading the results
 
 - **The ledger** reads through three read-only MCP tools, `list_statement_changes`, `get_statement` and `get_statement_lines`, under a versioned contract with a change feed. Shapes, formats, error codes and the client's safe defaults are in the [read contract](statement-read-contract.md); the tools are listed in the CLI reference's [Statement tools](../../user/cli-reference.md#statement-tools).
-- **The operator** uses `receipt-index statements list`, `show`, `file`, `rerun` and `republish` ([CLI reference](../../user/cli-reference.md#statements)). `show` makes the same read check as the tools. `file` prints the original's path on the host and logs the access first. `rerun` appends a new revision from the stored original. `republish` gives statements a fresh place in the feed without a new revision, and is the last step of both restore procedures in the [server deployment guide](../../user/server-deployment.md).
+- **The operator** uses `receipt-index statements list`, `show`, `file`, `rerun` and `republish` ([CLI reference](../../user/cli-reference.md#statements)). `show` makes the same read check as the tools. `file` prints the original's path in the store (in the production container, under `/app/data/receipts/`, which is `data/receipts/` in the clone on the host) and logs the access first. `rerun` appends a new revision from the stored original. `republish` gives statements a fresh place in the feed without a new revision, and is the last step of both restore procedures in the [server deployment guide](../../user/server-deployment.md).
 - No tool returns a statement's original. An MCP tool for it is deferred to its own unit.
 
 ## Privacy in the process
 
-Statement text, the model's requests and its replies stay inside the `ingest` process:
+Statement text, the model's requests and its replies stay inside the process that extracts: `serve` in the `ingest` container, or `statements rerun` in whichever container runs it (the scheduler, in the production stack). The same guards apply to both:
 
 - The statement agents refuse any model not built with tracing off, and turn off pydantic-ai's instrumentation on each agent.
 - Statement work is refused while OpenTelemetry instrumentation or a logfire integration is loaded, checked at start and at every run.
 - The `anthropic`, `httpx` and `httpcore` loggers are held at INFO or above, whatever the app's level.
-- No tracing or APM agent and no error reporter that captures frame locals may run in the container: [server deployment, 8.10](../../user/server-deployment.md#810-error-reporters-and-debug-logging).
+- No tracing or APM agent and no error reporter that captures frame locals may run in either container: [server deployment, 8.10](../../user/server-deployment.md#810-error-reporters-and-debug-logging).
 
 The production account is shared with the ledger's service. No change here may mount the Docker socket into a container or give the extraction model tools.
 

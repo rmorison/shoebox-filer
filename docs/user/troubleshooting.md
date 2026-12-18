@@ -188,7 +188,7 @@ A model error, a timeout reading the PDF or a Drive error writes no revision: th
 
 ### A statement read is `withheld`
 
-An MCP statement tool or `statements show` refused a revision because a stored field failed the check against the mask's rule. The response or stderr names the fields, never their text, and the access log has a line; `receipt-index status` counts them. It is a stored-data problem, not an outage. Fixing it is the operator's call: `statements rerun` writes a new revision through the mask, or a migration re-masks the stored rows. A client treats a withheld revision as held for review.
+An MCP statement tool or `statements show` refused a revision because a stored field failed the check against the mask's rule. The response or stderr names the fields, never their text, and the access log has a line; `receipt-index status` counts them. It is a stored-data problem, not an outage, and the stored field may hold an unmasked number. `statements rerun` writes a new revision through the mask, which clients then read instead. It doesn't remove the old text: the withheld revision stays in the append-only tables (triggers refuse any update or delete, and changing its text would break the account's `content_digest`), in every database dump taken since it was written, and in the Dropbox copies of those dumps. Removing it from history and backups is a manual procedure, and the operator's call. A client treats a withheld revision as held for review.
 
 ## Search
 

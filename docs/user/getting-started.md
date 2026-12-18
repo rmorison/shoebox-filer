@@ -166,7 +166,7 @@ Use a folder no other source reads: the config is refused if a statement source 
 - a document that isn't a statement, such as a loan bill or a tax or escrow notice;
 - a statement over the limits: more than 60 pages, over 25 MiB, too much text for one model call, or more than 8 accounts.
 
-**Held, never partial.** Each account is checked against the statement's own printed figures: the beginning balance plus the lines must equal the ending balance to the cent, dates must fall in the period, and printed running balances and totals must agree. An account that fails is held, with the reason, and none of its lines are served. A statement that doesn't print a beginning balance is held. A document with a text cover page over scanned pages passes the scan test and is then held by these checks.
+**Held, never partial.** Each account is checked against the statement's own printed figures: the beginning balance plus the lines must equal the ending balance to the cent, dates must fall in the period, and printed running balances and totals must agree. An account that fails is held, with the reason, and none of its lines are served. An account whose beginning balance isn't printed is held; it is never carried over from the previous statement. A document with a text cover page over scanned pages passes the scan test and is then held by these checks.
 
 Then look at the results:
 

@@ -1530,7 +1530,7 @@ From the release with receipt migrations 000023 and 000024, `serve` can read ban
 
 **2. Create the folder.** A new Google Drive folder, readable by the account behind `GDRIVE_TOKEN_JSON`, that no other source reads. Note its folder ID.
 
-**3. Add the source.** In `deploy/receipt-index.yaml`, uncomment the statement source the template carries and set its folder ID:
+**3. Add the source.** In `deploy/receipt-index.yaml`, add this source under `sources:` and set its folder ID. That file is your own copy, made at provisioning, and `git pull` doesn't change it; the same block, commented out, is in `deploy/example.receipt-index.yaml`:
 
 ```yaml
   - name: bank-statements
@@ -1558,17 +1558,17 @@ docker compose -f deploy/docker-compose.yml exec scheduler receipt-index stateme
 docker compose -f deploy/docker-compose.yml exec scheduler receipt-index statements show <statement-id>
 ```
 
-Check each status, and for any account held, its failure class ([Troubleshooting](troubleshooting.md#statements)). Only then drop the backlog. Each statement costs about a cent or two of model calls; `statements show` gives each revision's tokens.
+Check each status, and for any account held, its failure class ([Troubleshooting](troubleshooting.md#statements)). Only then drop the backlog. Each statement costs about a cent or two of model calls; `statements rerun <statement-id>` without `--yes` shows the current revision's tokens, with no model call and no write.
 
 **6. Tell the ledger** the contract is live. It reads through the MCP server's statement tools under the [statement read contract](../engineering/designs/statement-read-contract.md).
 
-**Originals.** Each statement's PDF is kept write-once in the store, under `data/receipts/originals/`, and the file stays in Drive. `statements file <statement-id>` prints its path, and records that in the [access log](#102-the-access-log) first.
+**Originals.** Each statement's PDF is kept write-once in the store, under `data/receipts/originals/`, and the file stays in Drive. The PDF is unmasked: it carries the full account and card numbers. The scheduler's Dropbox mirror (`rclone copy` of `data/receipts`, every 15 minutes) copies it to Dropbox with every other original, and `rclone copy` never deletes there. `statements file <statement-id>` prints its path as the container sees it (`/app/data/receipts/...`, which is `data/receipts/...` in the clone), and records that in the [access log](#102-the-access-log) first. The access log is a record, not a barrier: anything that can read `data/receipts` on the host can read the originals without it.
 
 **Rolling back.** In this order:
 
 1. **Stop intake:** comment the statement source out of `deploy/receipt-index.yaml` and `restart ingest`. Its pending retries stay statement items, and nothing selects them while no statement source is configured. Receipts are untouched throughout.
-2. **Only then, if needed, redeploy the previous release.** An image from before statements ignores the `documents` key, so with the source still in the config it would read the statement folder as receipts. With the source removed, it never picks up a statement item, and it doesn't use the statement tables.
-3. **Remove the data, only if wanted:** `goto 22` takes back 000024 and 000023 (the statement tables and every row in them), run as [8.7](#87-recording-renditions-after-the-provenance-schema) shows. The stored originals stay on disk and in the evidence-store tables; nothing lists them, so remove them from those tables by hand if ever needed.
+2. **Remove the data, only if wanted:** `goto 22` takes back 000024 and 000023 (the statement tables and every row in them), run as [8.7](#87-recording-renditions-after-the-provenance-schema) shows. Run it on the release you are leaving, before step 3: an older checkout has no down files for 000023 and 000024. The stored originals stay on disk, in the evidence-store tables and in the Dropbox mirror; nothing lists them, so remove them by hand if ever needed.
+3. **Only then, if needed, redeploy the previous release.** An image from before statements ignores the `documents` key, so with the source still in the config it would read the statement folder as receipts. With the source removed, it never picks up a statement item, and it doesn't use the statement tables.
 
 ## 9. Searching from the laptop
 
