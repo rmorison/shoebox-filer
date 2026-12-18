@@ -1674,7 +1674,7 @@ Image tags aren't scoped to a Compose project: they are daemon-wide. A build in 
 
 **Don't export `POSTGRES_HOST_PORT` in this account either.** The compose file reads it from the environment for the database's published port, so a value set for anything else moves this service's database on its next `up -d`, while `MIGRATION_DATABASE_URL` in `.env.db`, which `make migrate-up` uses, still names the old port.
 
-The commands in this guide are correct while the variable is unset. Where in doubt, add `-p receipt-index`, which wins over everything else. Add it always to the one command in this guide that deletes a volume, `down -v` in [4.2](#42-start-only-the-database).
+The commands in this guide are correct while neither variable is set. Where in doubt, add `-p receipt-index`, which wins over `COMPOSE_PROJECT_NAME`. Nothing on the command line in this guide overrides `POSTGRES_HOST_PORT`. Add it always to the one command in this guide that deletes a volume, `down -v` in [4.2](#42-start-only-the-database).
 
 ### 11.4 No Docker-wide clean-up
 
@@ -1692,7 +1692,7 @@ docker compose -p receipt-index -f deploy/docker-compose.yml down
 
 ### 11.5 How the ledger reaches this service
 
-Only through the read-only MCP server ([section 10](#10-read-only-mcp-server)). The ledger runs in its own containers, with no Docker socket, so it can't reach this service's containers directly. It connects over SSH to the server's own address with a key that can run one command and nothing else. Its line in this account's `~/.ssh/authorized_keys` has this shape:
+Only through the read-only MCP server ([section 10](#10-read-only-mcp-server)). The ledger's MCP client runs with no Docker socket, so this key is its only route to this service. It connects over SSH to the server's own address with a key that can run one command and nothing else. Its line in this account's `~/.ssh/authorized_keys` has this shape:
 
 ```
 restrict,command="docker compose -p receipt-index exec -T scheduler receipt-index mcp" ssh-ed25519 AAAA... ledger-mcp
