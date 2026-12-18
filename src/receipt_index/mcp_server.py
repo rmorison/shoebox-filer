@@ -590,10 +590,10 @@ def _parse_amount(value: str | None, name: str) -> Decimal | None:
     try:
         amount = Decimal(value)
     except InvalidOperation:
-        msg = f"Invalid decimal value for {name}: {value}"
+        msg = f"Invalid decimal value for {name}: {_clip(value)}"
         raise ReceiptContractError(INVALID_ARGUMENT, msg) from None
     if not amount.is_finite():
-        msg = f"Invalid decimal value for {name}: {value}"
+        msg = f"Invalid decimal value for {name}: {_clip(value)}"
         raise ReceiptContractError(INVALID_ARGUMENT, msg)
     return amount
 

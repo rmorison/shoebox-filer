@@ -95,7 +95,7 @@ A refusal is an error result (`isError` true) whose text starts with a stable co
 |---|---|---|---|
 | `not_found` | `get_receipt` | No receipt has that ID | `Receipt not found: <id>`, with the ID in canonical form |
 | `invalid_id` | `get_receipt` | `receipt_id` isn't a UUID | `Invalid UUID: <the input, cut to a bounded length>` |
-| `invalid_argument` | `search_receipts` | An amount that isn't a finite decimal; `amount` with `amount_min` or `amount_max`; a blank `order_number` or `payer`; a `last4` that isn't four digits | What was wrong, naming the argument |
+| `invalid_argument` | `search_receipts` | An amount that isn't a finite decimal; `amount` with `amount_min` or `amount_max`; a blank `order_number` or `payer`; a `last4` that isn't four digits | What was wrong, naming the argument. An amount it couldn't read is repeated, cut to a bounded length; nothing else the client sent is |
 
 So `get_receipt` for a missing ID returns exactly `not_found: Receipt not found: <id>`.
 

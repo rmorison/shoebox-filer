@@ -406,6 +406,17 @@ class TestRefusals:
         assert _text(result) == f"invalid_argument: {message}"
 
     @pytest.mark.usefixtures("db")
+    def test_an_oversized_amount_is_cut_in_the_message(
+        self, store: tuple[Path, Path]
+    ) -> None:
+        value = "9" * 5000 + "x"
+        result = _call(_server(*store), "search_receipts", {"amount": value})
+        assert result.is_error is True
+        assert _text(result).startswith("invalid_argument: Invalid decimal value")
+        assert value not in _text(result)
+        assert len(_text(result)) < 200
+
+    @pytest.mark.usefixtures("db")
     def test_a_schema_refusal_has_no_code(self, store: tuple[Path, Path]) -> None:
         # Refused by the MCP layer before the tool runs: documented as such.
         result = _call(_server(*store), "search_receipts", {"limit": 0})
