@@ -1557,13 +1557,21 @@ Anything the CLI can do is available this way. Leave ingest to `serve`, the `ing
 
 ## 10. Read-only MCP server
 
-`receipt-index mcp` serves the index to MCP clients (agents) over stdio, read-only. See [CLI Reference: mcp](cli-reference.md#mcp) for the tools and for registering it with a client. In production the client launches it **as the account that holds the production credentials**: it SSHes in as the deploy user and execs into the scheduler container, the same route `scripts/receipt-search` takes.
+`receipt-index mcp` serves the index to MCP clients (agents) over stdio, read-only. See [CLI Reference: mcp](cli-reference.md#mcp) for the tools and for registering it with a client. In production the client launches it **as the account that holds the production credentials**: it SSHes in as the deploy user, with a key restricted to one command, which runs the server in the scheduler container.
+
+**Every agent's key is restricted.** Register an agent's MCP client with its own key, and give that key a line of this shape in the account's `~/.ssh/authorized_keys`:
+
+```
+restrict,from="<client source address>",command="docker compose -p receipt-index exec -T scheduler receipt-index mcp" ssh-ed25519 AAAA... <client-name>
+```
+
+`restrict` turns off forwarding and a terminal, `from=` accepts the key only from the client's address, and sshd runs the forced command whatever the client asks for. The client runs that one command and doesn't work in the account. An ordinary key is for the operator's own login only, and is never given to an agent. [11.5](#115-how-the-ledger-reaches-this-service) explains each option and how to read the `from=` address from sshd's log. The ledger on a shared account has its own key of this shape there.
+
+The forced command is this, which the operator can also run by hand over an ordinary login to check it:
 
 ```bash
 ssh receipt-server docker compose -p receipt-index exec -T scheduler receipt-index mcp
 ```
-
-The other service on a shared account connects the same way, with a key restricted to this one command ([section 11](#11-sharing-the-account-with-another-service)).
 
 The server refuses to start unless its database role is read-only. It logs in as the read login, `receipt_index_read`, a member of `receipt_index_dev_read` only, which `db-init` creates on a new server and [8.4](#84-separate-database-logins) creates on an older one. The application's logins, `receipt_index` and `receipt_index_write`, can write, so the server refuses them.
 
@@ -1608,11 +1616,13 @@ docker compose -f deploy/docker-compose.yml up -d scheduler
 docker compose -f deploy/docker-compose.yml run --rm -T --entrypoint receipt-index scheduler mcp </dev/null; echo "exit=$?"
 ```
 
-`exec` needs a running scheduler, so an MCP client connecting over SSH uses the same one-off form in place of the command in [section 10](#10-read-only-mcp-server). `run` reads the compose file, so it runs from the clone:
+`exec` needs a running scheduler. While it stays stopped, an agent's key forces the same one-off form in place of the command in [section 10](#10-read-only-mcp-server). `run` reads the compose file, so the forced command runs it from the clone:
 
-```bash
-ssh receipt-server 'cd ~/receipt-index && docker compose -f deploy/docker-compose.yml run --rm -T --entrypoint receipt-index scheduler mcp'
 ```
+restrict,from="<client source address>",command="cd ~/receipt-index && docker compose -p receipt-index -f deploy/docker-compose.yml run --rm -T --entrypoint receipt-index scheduler mcp" ssh-ed25519 AAAA... <client-name>
+```
+
+Put the `exec` form back once the scheduler runs.
 
 **5. Check it.** Run the startup check with stdin closed, so the server starts and exits at once:
 
@@ -1640,7 +1650,7 @@ tail -n 20 data/mcp-logs/mcp-access.jsonl
 
 A second service, the ledger, runs on the same server under the same account as this one, and shares its Docker daemon. On [rootless Docker](#rootless-docker) that means the same user service, the same `rootless` context and the same linger. This section says what is shared and what each service leaves alone. The ledger's own runbook is a separate document.
 
-**No coding agent ever works in this account.** That is the operator's condition for sharing it. Agents work only in development accounts. An MCP client that connects over SSH ([section 10](#10-read-only-mcp-server)) runs one command in the account and doesn't work in it. The ledger's key enforces that ([11.5](#115-how-the-ledger-reaches-this-service)). The laptop route in section 10 relies on the client's configuration.
+**No coding agent ever works in this account.** That is the operator's condition for sharing it. Agents work only in development accounts. Every agent's key into the account is restricted, with `restrict`, `from=` and a forced command that runs the MCP server ([section 10](#10-read-only-mcp-server), [11.5](#115-how-the-ledger-reaches-this-service)), so an agent's MCP client runs that one command and doesn't work in the account. An ordinary key is for the operator's own login only, and is never given to an agent.
 
 ### 11.1 What belongs to the other service
 
