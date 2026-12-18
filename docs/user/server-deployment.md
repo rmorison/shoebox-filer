@@ -1640,7 +1640,7 @@ tail -n 20 data/mcp-logs/mcp-access.jsonl
 
 A second service, the ledger, runs on the same server under the same account as this one, and shares its Docker daemon. On [rootless Docker](#rootless-docker) that means the same user service, the same `rootless` context and the same linger. This section says what is shared and what each service leaves alone. The ledger's own runbook is a separate document.
 
-**No coding agent ever works in this account.** That is the operator's condition for sharing it. Agents work only in development accounts, and reach production only through the restricted key described below.
+**No coding agent ever works in this account.** That is the operator's condition for sharing it. Agents work only in development accounts.
 
 ### 11.1 What belongs to the other service
 
@@ -1650,7 +1650,7 @@ Leave these alone. Don't stop, remove, rename or edit them:
 - the systemd user timers `footing-ledger-backup`, `footing-ledger-refresh`, `footing-ledger-poll` and `footing-ledger-sync`, and the unit `footing-ledger@.service`;
 - the ledger's own clone and files in the home directory.
 
-Anything that acts on the whole daemon or the whole user session acts on both services. Restarting the Docker daemon (`systemctl --user restart docker`), or turning off linger, stops the ledger as well as this service.
+Anything that acts on the whole daemon or the whole user session acts on both services. Restarting the Docker daemon (`systemctl --user restart docker` on rootless Docker, `sudo systemctl restart docker` otherwise), or turning off linger, stops the ledger as well as this service.
 
 ### 11.2 What belongs to this service
 
@@ -1659,9 +1659,9 @@ Read from `deploy/docker-compose.yml`. The other service avoids these names and 
 | Resource | This service's |
 |---|---|
 | Compose project | `receipt-index` (the file's `name:`) |
-| Containers | `receipt-index-db-1`, `receipt-index-scheduler-1`, `receipt-index-ingest-1` |
+| Containers | `receipt-index-db-1`, `receipt-index-scheduler-1`, `receipt-index-ingest-1`, and one-off `receipt-index-scheduler-run-<id>` containers from this guide's `run --rm` commands |
 | Network | none declared, so Compose's default, `receipt-index_default` |
-| Published host port | `127.0.0.1:${POSTGRES_HOST_PORT:-15432}` (the database, loopback only); nothing else |
+| Published host port | `127.0.0.1:15432` (the database, loopback only); nothing else. A `POSTGRES_HOST_PORT` in Compose's environment overrides the port ([11.3](#113-compose-commands-project-by-name-never-by-environment)) |
 | Named volume | `pgdata`, on the daemon `receipt-index_pgdata` |
 | Bind mounts | under the clone root: `data/receipts`, `data/backups`, `data/mcp-logs`, `rclone-config`, and files in `deploy/` |
 | Images | `receipt-index`, built locally, and `postgres:18` |
@@ -1670,13 +1670,17 @@ Image tags aren't scoped to a Compose project: they are daemon-wide. A build in 
 
 ### 11.3 Compose commands: project by name, never by environment
 
-**Never export `COMPOSE_PROJECT_NAME` in this account**: not in a shell startup file, not in an SSH command's environment, and not in a `.env` Compose reads. Compose takes the project name from `-p` first, then from `COMPOSE_PROJECT_NAME`, and only then from the file's `name:`. So an exported value overrides `name: receipt-index`, even for the `-f deploy/docker-compose.yml` commands in this guide, and sends `stop`, `up -d` or `down` to the other project. The ledger's own scripts refuse to run while it names another project.
+**Never export `COMPOSE_PROJECT_NAME` in this account**: not in a shell startup file, not in an SSH command's environment, and not in a `.env` Compose reads. Compose takes the project name from `-p` first, then from `COMPOSE_PROJECT_NAME`, and only then from the file's `name:`. So an exported value overrides `name: receipt-index`, even for the `-f deploy/docker-compose.yml` commands in this guide, and sends `stop`, `up -d` or `down` to the other project. Under the other project's name, `up -d` would replace any of its services that share a name with this file's, such as `db`, with this file's settings, and `down -v` would remove its volumes. The ledger's own scripts refuse to run while it names another project.
 
-The commands in this guide are correct while the variable is unset. Where in doubt, add `-p receipt-index`, which wins over everything else.
+**Don't export `POSTGRES_HOST_PORT` in this account either.** The compose file reads it from the environment for the database's published port, so a value set for anything else moves this service's database on its next `up -d`, while `MIGRATION_DATABASE_URL` in `.env.db`, which `make migrate-up` uses, still names the old port.
+
+The commands in this guide are correct while the variable is unset. Where in doubt, add `-p receipt-index`, which wins over everything else. Add it always to the one command in this guide that deletes a volume, `down -v` in [4.2](#42-start-only-the-database).
 
 ### 11.4 No Docker-wide clean-up
 
-Neither service's runbook uses a command that cleans up across the whole daemon: no `docker system prune`, `docker volume prune`, `docker container prune`, `docker network prune` or `docker image prune -a`. A stopped container, a volume no running container uses, or an image not in use at that moment may belong to the other service, and those commands would remove it.
+Neither service's runbook uses a command that cleans up across the whole daemon: no `docker system prune`, `docker container prune`, `docker network prune`, `docker image prune -a` or `docker volume prune`, with or without `-a`/`--all` or `--volumes`. A stopped container, or a network, volume or image no container uses (for example after a project's `down`), may belong to the other service, and those commands would remove it.
+
+Plain `docker image prune`, without `-a`, is the one exception. It removes only dangling images, which no tag names and no container uses, such as this service's old images after a rebuild in [8.1](#81-upgrade).
 
 Clean up by project only:
 
@@ -1684,19 +1688,19 @@ Clean up by project only:
 docker compose -p receipt-index -f deploy/docker-compose.yml down
 ```
 
-`down` removes this project's containers and network. With `-v` it would also remove `pgdata`, the database, so never add `-v` unless that is what you mean.
+`down` stops and removes this project's containers and network, so it takes the service down: ingest, the schedule and the ledger's route in all stop until the next `up -d`. Use it only when you mean that. With `-v` it would also remove `pgdata`, the database, so never add `-v` unless that is what you mean too. Day-to-day work leaves nothing to clean up: this guide's one-off containers use `run --rm`, which removes them.
 
 ### 11.5 How the ledger reaches this service
 
-Only through the read-only MCP server ([section 10](#10-read-only-mcp-server)). The ledger connects over SSH to the server's own address with a key that can run one command and nothing else. Its line in this account's `~/.ssh/authorized_keys` has this shape:
+Only through the read-only MCP server ([section 10](#10-read-only-mcp-server)). The ledger runs in its own containers, with no Docker socket, so it can't reach this service's containers directly. It connects over SSH to the server's own address with a key that can run one command and nothing else. Its line in this account's `~/.ssh/authorized_keys` has this shape:
 
 ```
 restrict,command="docker compose -p receipt-index exec -T scheduler receipt-index mcp" ssh-ed25519 AAAA... ledger-mcp
 ```
 
-`restrict` turns off port forwarding, agent forwarding and a terminal, and `command=` runs the MCP server whatever the client asks for. The ledger holds no database login of its own: the MCP server uses this service's read login. It mounts no Docker socket.
+`restrict` turns off port, agent and X11 forwarding and a terminal, among others, and `command=` runs the MCP server whatever the client asks for. The ledger holds no database login of its own: the MCP server uses this service's read login. It mounts no Docker socket.
 
-The forced command names the Compose project `receipt-index` and the service `scheduler`. Renaming either breaks it, so a change that renames one updates this line in the same step. The command needs a running scheduler: while it is stopped, as during an [upgrade](#81-upgrade), the ledger's MCP calls fail until it is back up.
+The forced command names the Compose project `receipt-index` and the service `scheduler`. Renaming either breaks it, so a change that renames one updates this line in the same step. Otherwise leave the line alone: it is the ledger's only way in. The command needs a running scheduler: while it is stopped, as during an [upgrade](#81-upgrade), the ledger's MCP calls fail until it is back up.
 
 ### 11.6 Two rules for changes to this service
 
