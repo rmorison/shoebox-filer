@@ -1,7 +1,7 @@
 ---
 title: "feat: Statement extraction and the ledger's read contract"
 type: feat
-status: approved
+status: completed
 date: 2026-11-10
 origin: docs/brainstorms/2026-11-10-statement-extraction-requirements.md
 ---
@@ -114,9 +114,9 @@ Published at build time as `docs/engineering/designs/statement-read-contract.md`
 - **Dates:** `YYYY-MM-DD`, the calendar date as printed, no time zone.
 - **Timestamps** (`extracted_at`): RFC 3339 in UTC with a `Z` suffix and microseconds, for example `2026-11-10T18:37:50.123456Z`.
 - **Integers** (`revision`, `ordinal`, `page`, counts): JSON numbers. `revision` is a 64-bit integer. Its values are microseconds since the epoch, about 1.8 × 10^15 today: exact as a JSON number (below 2^53) until about the year 2255, but a consumer stores it as a 64-bit integer, never a 32-bit one or a float.
-- **Text:** UTF-8, as extracted (no Unicode normalisation), except that the three masked fields below have their separators folded (see [Masking](#masking)).
+- **Text:** UTF-8, as extracted (no Unicode normalisation), except that the three masked fields below have their separators folded (see [Masking](../engineering/designs/statement-read-contract.md#masking)).
 - **Normalised text:** `institution` is trimmed, with inner whitespace collapsed to one space, and case left alone. `section`, on lines and in totals alike, goes through one function: trimmed, inner whitespace collapsed, a trailing colon dropped, lower case. The same printed heading always gives the same `section` on a line and in a total.
-- **Masked text:** `description`, `section` (on lines and in totals) and `institution` all go through the one mask in [Masking](#masking), after normalisation and before the gates and the digest.
+- **Masked text:** `description`, `section` (on lines and in totals) and `institution` all go through the one mask in [Masking](../engineering/designs/statement-read-contract.md#masking), after normalisation and before the gates and the digest.
 
 ### Tools (read-only, on the existing MCP server)
 
@@ -227,7 +227,7 @@ A model or schema error makes no revision: the item is retried, and after `retry
 | `ordinal` | 1-based position in the printed order within the account, across pages. For a `newest_first` account, ordinal 1 is the newest line |
 | `posted_date` | The date the line posted. When a line prints one date, it goes here, whatever the column is called |
 | `transaction_date` | A second, transaction date where printed, else null. Not gated |
-| `description` | Text as extracted, wrapped lines joined with one space, then masked (see [Masking](#masking)). The digest covers the masked text. The model is also told to cut account and card numbers, but the mask is the guarantee |
+| `description` | Text as extracted, wrapped lines joined with one space, then masked (see [Masking](../engineering/designs/statement-read-contract.md#masking)). The digest covers the masked text. The model is also told to cut account and card numbers, but the mask is the guarantee |
 | `amount` | Signed by its effect on the statement's printed balance |
 | `running_balance` | As printed on the line, else null |
 | `section` | The printed heading it sits under, normalised as above; null when it sits under none |
@@ -631,6 +631,8 @@ What the stubbed tests can't show: whether the real model trims account numbers 
 **Files:** `docs/engineering/designs/statement-extraction.md` (the technical design, from this plan), `docs/user/server-deployment.md`, `docs/user/getting-started.md`, `README.md`
 
 The user docs say plainly that a statement with only an owner password is read, even when its permission flags forbid copying text, and that one needing a password to open is rejected as `unreadable`.
+
+**As built (operator sign-off, 2026-12-17):** the server deployment guide gains 8.11, turning on statement intake (rollout and the rollback order). Drift, signed off: `docs/user/troubleshooting.md` gains a Statements part (held, rejected, failed and withheld), `docs/README.md` indexes both statement documents, the server deployment guide and the roadmap, and the product spec's Future list says matching and accounting integration are the ledger's. The read contract and the CLI reference's `statements` section are linked, not edited. This plan is marked completed.
 
 ---
 

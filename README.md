@@ -2,6 +2,8 @@
 
 Pre-index receipts from email (and later, file stores), extract structured metadata, and provide fast CLI-based search — so that accounting reconciliation becomes confirmation rather than investigation.
 
+It also extracts the lines of PDF bank, card and loan statements, checks them against each statement's own printed figures, and serves them to a separate ledger through a read-only MCP server. It extracts only: classifying and matching the lines is the ledger's job.
+
 > The Python package, CLI command, environment variables, and database roles keep the original name `receipt-index` / `receipt_index` for now.
 
 ## Prerequisites
@@ -51,6 +53,7 @@ uv run receipt-index search --vendor amazon          # Find receipts by vendor
 uv run receipt-index search --amount 47.99           # Find by exact amount
 uv run receipt-index search --date-from 2026-01-01   # Find by date range
 uv run receipt-index show <receipt-id>               # View full receipt details
+uv run receipt-index statements list                 # Extracted statements and their status
 ```
 
 ## Documentation
@@ -63,13 +66,14 @@ See [`docs/`](docs/README.md) for:
 - [Troubleshooting](docs/user/troubleshooting.md) — Common issues
 - [Product Specification](docs/product/features/receipt-search-index-spec.md)
 - [Technical Design](docs/engineering/designs/receipt-search-index.md)
+- [Statement Extraction](docs/engineering/designs/statement-extraction.md) and its [Read Contract](docs/engineering/designs/statement-read-contract.md)
 - [Architecture Decision Records](docs/README.md#architecture-decision-records)
 
 ## Tech Stack
 
 - Python 3.11+
 - PostgreSQL 18+ (via Docker Compose)
-- Anthropic Claude Haiku (via Pydantic-AI) for metadata extraction
+- Anthropic Claude Haiku (via Pydantic-AI) for metadata and statement extraction
 - CLI interface (Click)
 
 ## License

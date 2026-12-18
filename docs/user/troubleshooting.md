@@ -157,6 +157,39 @@ The log shows `Watchdog: <step> has run <N>s, past item_timeout_seconds (1200); 
 
 3. If a cron line started it, remove the line from `deploy/crontab` and `up -d`.
 
+## Statements
+
+See [Statements](getting-started.md#8-statements-optional) in Getting Started for what is read, and the [`statements`](cli-reference.md#statements) commands for the output referred to here.
+
+### A statement is held
+
+A held statement serves none of its lines, or serves only its clean accounts' lines when it is `incomplete`. `statements show <statement-id>` gives the statement's hold reason and, for each account, its status, failure class, difference and page range. The most common:
+
+- `does_not_foot`: the beginning balance plus the extracted lines differs from the ending balance; the difference and pages say where to look.
+- `date_out_of_period`, `balance_chain_break`, `totals_mismatch`: a line's date, a printed running balance or a printed total disagrees with the lines.
+- `no_beginning_balance`: the statement prints none. It stays held; the previous statement's balance is never carried over.
+- `too_many_lines`: the account is too long for one model call. It stays held.
+- `dropped_account` or `account_count_mismatch` on the statement: the account list can't be trusted, so every account is held, each keeping its own class.
+
+A hold can come from the model misreading a page. `statements rerun <statement-id>` shows what a new run would do; with `--yes` it extracts again from the stored original and makes the new revision current, whatever its result. Every earlier revision stays readable with `statements show <statement-id> --revision N`. There is no override: a statement that still doesn't pass stays held.
+
+### A statement is rejected
+
+`statements show` gives the document type and, for a statement over a limit, which one:
+
+- `scan`: no usable text layer. Scanned statements aren't read.
+- `unreadable`: not a PDF, damaged, or it needs a password to open. Save a copy without the open password and drop it again. A PDF with only an owner password (no copying, say) is read as it is.
+- `over_bounds`: more than 60 pages, over 25 MiB, too much text for one model call, more than 8 accounts, or the reader ran out of memory or crashed. Split the document if it holds several statements.
+- `not_statement`, `loan_bill`, `tax_or_escrow_notice`: the first pass found no statement to extract.
+
+### A statement item failed
+
+A model error, a timeout reading the PDF or a Drive error writes no revision: the item is retried with the usual backoff. `receipt-index failures --source <source-name>` lists the failed items, by error class only, and `retry` requeues them, to the statement pipeline.
+
+### A statement read is `withheld`
+
+An MCP statement tool or `statements show` refused a revision because a stored field failed the check against the mask's rule. The response or stderr names the fields, never their text, and the access log has a line; `receipt-index status` counts them. It is a stored-data problem, not an outage. Fixing it is the operator's call: `statements rerun` writes a new revision through the mask, or a migration re-masks the stored rows. A client treats a withheld revision as held for review.
+
 ## Search
 
 ### `No receipts found`

@@ -27,8 +27,9 @@ Run ingestion as a long-running service rather than a scheduled one-shot command
 
 ### Future
 
-- Direct accounting software integration (attach receipts from index to transactions)
-- Automated matching suggestions (fuzzy join unreconciled transactions against index)
+- Direct accounting software integration (attach receipts from index to transactions). Now the ledger's, a separate project that reads receipts from this service.
+- Automated matching suggestions (fuzzy join unreconciled transactions against index). Now the ledger's: it matches bank lines to receipts. Matching duplicate receipts to each other stays here.
+- Document extraction, without classification: the lines of PDF bank, card and loan statements, served to the ledger. Built; see the [Statement Extraction technical design](../../engineering/designs/statement-extraction.md).
 - Cloud storage backend (S3/GCS) behind the same file store interface
 - Google Drive push notifications (`changes.watch`), if a latency target under about a minute is ever needed
 
