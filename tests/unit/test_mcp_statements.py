@@ -17,6 +17,7 @@ from uuid import UUID
 import anyio
 import pytest
 from mcp import Client
+from pydantic import TypeAdapter, ValidationError
 
 from receipt_index import mcp_server
 from receipt_index.access_log import count_withheld
@@ -575,6 +576,7 @@ def test_stored_totals_come_back_as_contract_money(
             column_totals=[
                 {"section": None, "credits": "-0.00", "debits": "7"},
                 {"section": "fees", "credits": None, "debits": "999999999999.99"},
+                {"section": "payments", "credits": "3", "debits": None},
             ],
         )
     ]
@@ -587,6 +589,7 @@ def test_stored_totals_come_back_as_contract_money(
     assert account["column_totals"] == [
         {"section": None, "credits": "0.00", "debits": "7.00"},
         {"section": "fees", "credits": None, "debits": "999999999999.99"},
+        {"section": "payments", "credits": "3.00", "debits": None},
     ]
     assert not log_path.exists() or not _withheld_entries(log_path)
 
@@ -722,6 +725,24 @@ def test_a_section_totals_section_of_null_is_withheld(
     assert entry["fields"] == ["accounts[1].section_totals[0].section"]
 
 
+def test_a_total_failing_on_two_fields_is_one_refusal_naming_both(
+    repo: MagicMock, log_path: Path
+) -> None:
+    # Its amount fails as money and its section as text: one call, one
+    # entry naming both (money and shape first, then text), counted once.
+    repo.get_accounts.return_value = [_account(section_totals=[{}])]
+    result = _call(log_path, "get_statement", {"statement_id": str(_STATEMENT)})
+    assert _error(result).startswith("withheld: ")
+    (entry,) = _withheld_entries(log_path)
+    assert entry["fields"] == [
+        "accounts[1].section_totals[0].amount",
+        "accounts[1].section_totals[0].section",
+    ]
+    withheld = count_withheld(log_path)
+    assert withheld is not None
+    assert withheld.count == 1
+
+
 # ---------------------------------------------------------------------------
 # Integers past the database's range, and integers that aren't
 # ---------------------------------------------------------------------------
@@ -770,18 +791,23 @@ def test_the_largest_64_bit_values_reach_the_database(
     assert repo.get_lines.call_args.kwargs["offset"] == _INT64_MAX
 
 
-@pytest.mark.parametrize("value", [True, "5", 2.0])
-@pytest.mark.parametrize(
-    ("tool", "base", "name"),
-    [
-        ("list_statement_changes", {}, "limit"),
-        ("get_statement", {"statement_id": str(_STATEMENT)}, "revision"),
-        ("get_statement_lines", _LINES, "revision"),
-        ("get_statement_lines", _LINES, "account_ordinal"),
-        ("get_statement_lines", _LINES, "limit"),
-        ("get_statement_lines", _LINES, "offset"),
-    ],
-)
+_INTEGER_ARGUMENTS = [
+    ("list_statement_changes", {}, "limit"),
+    ("get_statement", {"statement_id": str(_STATEMENT)}, "revision"),
+    ("get_statement_lines", _LINES, "revision"),
+    ("get_statement_lines", _LINES, "account_ordinal"),
+    ("get_statement_lines", _LINES, "limit"),
+    ("get_statement_lines", _LINES, "offset"),
+]
+
+
+def _refused_before_any_read(repo: MagicMock) -> None:
+    assert repo.method_calls == []
+
+
+# "null" is the SDK's pre-parse case: it would read as an omitted revision.
+@pytest.mark.parametrize("value", [True, "5", "null", " null ", 2.0, [1]])
+@pytest.mark.parametrize(("tool", "base", "name"), _INTEGER_ARGUMENTS)
 def test_an_integer_argument_must_be_an_integer(
     repo: MagicMock,
     log_path: Path,
@@ -790,10 +816,123 @@ def test_an_integer_argument_must_be_an_integer(
     name: str,
     value: object,
 ) -> None:
-    result = _call(log_path, tool, base | {name: value})
-    assert result.is_error
-    repo.changes_after.assert_not_called()
-    repo.get_revision.assert_not_called()
+    text = _error(_call(log_path, tool, base | {name: value}))
+    assert text.startswith(f"invalid_argument: {name} ")
+    _refused_before_any_read(repo)
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "name"),
+    [
+        ("list_statement_changes", {"cursor": 12}, "cursor"),
+        ("get_statement", {"statement_id": 7}, "statement_id"),
+        ("get_statement_lines", _LINES | {"statement_id": 7}, "statement_id"),
+    ],
+)
+def test_a_string_argument_must_be_a_string(
+    repo: MagicMock, log_path: Path, tool: str, args: dict[str, Any], name: str
+) -> None:
+    text = _error(_call(log_path, tool, args))
+    assert text.startswith(f"invalid_argument: {name} ")
+    _refused_before_any_read(repo)
+
+
+def test_a_missing_argument_is_invalid_argument(
+    repo: MagicMock, log_path: Path
+) -> None:
+    args = {k: v for k, v in _LINES.items() if k != "account_ordinal"}
+    text = _error(_call(log_path, "get_statement_lines", args))
+    assert text.startswith("invalid_argument: account_ordinal ")
+    _refused_before_any_read(repo)
+
+
+# Each would be pre-parsed by the SDK into something other than text: the
+# first three into None, read as "from the start" before this check.
+@pytest.mark.parametrize("cursor", ["null", " null ", "null\n", "\tnull", "[]", "{}"])
+def test_a_cursor_the_sdk_would_pre_parse_is_invalid_cursor(
+    repo: MagicMock, log_path: Path, cursor: str
+) -> None:
+    text = _error(_call(log_path, "list_statement_changes", {"cursor": cursor}))
+    assert text == "invalid_cursor: cursor is not one this server issues"
+    _refused_before_any_read(repo)
+
+
+@pytest.mark.parametrize(("tool", "base", "name"), _INTEGER_ARGUMENTS)
+def test_a_refused_argument_is_named_never_echoed(
+    repo: MagicMock,
+    log_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    tool: str,
+    base: dict[str, Any],
+    name: str,
+) -> None:
+    with caplog.at_level("INFO"):
+        result = _call(log_path, tool, base | {name: _GROUPED})
+    assert "4929" not in json.dumps(result.model_dump(mode="json"))
+    assert "4929" not in caplog.text
+    # The SDK's own "rejected arguments" line, names only, is kept.
+    (record,) = [
+        r
+        for r in caplog.records
+        if r.getMessage().startswith("Tool ") and tool in r.getMessage()
+    ]
+    assert record.levelname == "INFO"
+    assert record.getMessage() == f"Tool {tool!r} rejected arguments: {[name]!r}"
+
+
+def test_a_validation_error_inside_a_tool_is_still_a_crash(
+    repo: MagicMock, log_path: Path
+) -> None:
+    # A pydantic error raised by the tool body is the server's fault, not
+    # the client's argument: it keeps the SDK's crash text.
+    try:
+        TypeAdapter(int).validate_python("x")
+    except ValidationError as exc:
+        repo.get_revision.side_effect = exc
+    text = _error(_call(log_path, "get_statement", {"statement_id": str(_STATEMENT)}))
+    assert text == "Error executing tool get_statement"
+
+
+def test_the_advertised_argument_types_are_unchanged(log_path: Path) -> None:
+    server = build_server(
+        database_url="postgresql://reader@localhost/test",  # pragma: allowlist secret
+        store_root=log_path.parent,
+        access_log=AccessLog(log_path),
+    )
+
+    async def go() -> dict[str, dict[str, Any]]:
+        async with Client(server) as client:
+            listed = await client.list_tools()
+        return {t.name: t.input_schema["properties"] for t in listed.tools}
+
+    schemas = anyio.run(go)
+    for tool, _, name in _INTEGER_ARGUMENTS:
+        prop = schemas[tool][name]
+        types = {p["type"] for p in prop.get("anyOf", [prop])}
+        assert "integer" in types, (tool, name)
+        assert types <= {"integer", "null"}, (tool, name)
+    for tool in ("get_statement", "get_statement_lines"):
+        assert schemas[tool]["statement_id"]["type"] == "string"
+    cursor = schemas["list_statement_changes"]["cursor"]
+    assert {p["type"] for p in cursor["anyOf"]} == {"string", "null"}
+    # The server's own table of each tool's arguments matches what it
+    # advertises, so a new argument can't skip the coded refusals.
+    advertised = {
+        tool: {
+            name: next(
+                p["type"] for p in prop.get("anyOf", [prop]) if p["type"] != "null"
+            )
+            for name, prop in schemas[tool].items()
+        }
+        for tool in mcp_server._STATEMENT_ARGUMENTS
+    }
+    assert advertised == mcp_server._STATEMENT_ARGUMENTS
+
+
+def test_a_receipt_tool_keeps_the_sdk_refusal(repo: MagicMock, log_path: Path) -> None:
+    # Only the statement tools carry the contract's codes.
+    text = _error(_call(log_path, "get_receipt", {"receipt_id": 7}))
+    assert text.startswith("Error executing tool get_receipt: ")
 
 
 # ---------------------------------------------------------------------------

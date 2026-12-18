@@ -37,15 +37,16 @@ from uuid import UUID
 
 import psycopg
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp_types import (
     BlobResourceContents,
     CallToolResult,
     EmbeddedResource,
+    InputRequiredResult,
     TextContent,
     ToolAnnotations,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from receipt_index import access_log as _access_log
 from receipt_index import repository, statement_repository
@@ -689,6 +690,101 @@ def _structured(data: dict[str, Any]) -> CallToolResult:
     )
 
 
+# Each statement tool's arguments, by the JSON type its schema advertises.
+# A test holds this to the advertised schemas.
+_STATEMENT_ARGUMENTS: Final[dict[str, dict[str, str]]] = {
+    "list_statement_changes": {"cursor": "string", "limit": "integer"},
+    "get_statement": {"statement_id": "string", "revision": "integer"},
+    "get_statement_lines": {
+        "statement_id": "string",
+        "revision": "integer",
+        "account_ordinal": "integer",
+        "limit": "integer",
+        "offset": "integer",
+    },
+}
+
+
+def _bad_argument(tool: str, names: list[str]) -> CallToolResult:
+    """``invalid_argument``, naming declared arguments only, never values.
+
+    Also logs the SDK's own INFO line for a refused call, which it writes
+    only when ``call_tool`` raises.
+    """
+    logger.info("Tool %r rejected arguments: %r", tool, names)
+    msg = f"{', '.join(names)} doesn't match the tool's input schema"
+    return _refusal(_statement_error("invalid_argument", msg))
+
+
+def _pre_parse_refusal(tool: str, arguments: dict[str, Any]) -> CallToolResult | None:
+    """Refuse what the SDK's pre-parse would turn into another value.
+
+    Before it validates, the SDK runs ``json.loads`` on a string given for
+    an argument not typed plain ``str``, and keeps the result unless it is a
+    ``str``, ``int`` or ``float``: ``"null"`` would become None, an omitted
+    cursor or revision. So a string for an integer argument is refused here,
+    and a cursor is judged by that same rule.
+    """
+    declared = _STATEMENT_ARGUMENTS[tool]
+    names = sorted(
+        name
+        for name, value in arguments.items()
+        if declared.get(name) == "integer" and isinstance(value, str)
+    )
+    if names:
+        return _bad_argument(tool, names)
+    cursor = arguments.get("cursor") if "cursor" in declared else None
+    if isinstance(cursor, str):
+        try:
+            parsed = json.loads(cursor)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(parsed, str | int | float):
+            msg = "cursor is not one this server issues"
+            return _refusal(_statement_error("invalid_cursor", msg))
+    return None
+
+
+class _StatementServer(MCPServer):
+    """The MCP server, with the contract's codes on statement argument errors.
+
+    The SDK refuses an argument that fails the tool's schema with its own
+    text, which carries no contract code and repeats the client's value. For
+    the statement tools only, such a refusal is ``invalid_argument`` naming
+    the argument. Every other tool, and every other error, is unchanged.
+    """
+
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        context: Context[Any, Any] | None = None,
+    ) -> CallToolResult | InputRequiredResult:
+        if name not in _STATEMENT_ARGUMENTS:
+            return await super().call_tool(name, arguments, context)
+        refusal = _pre_parse_refusal(name, arguments)
+        if refusal is not None:
+            return refusal
+        try:
+            return await super().call_tool(name, arguments, context)
+        except ToolError as exc:
+            # The SDK handler's own test for refused arguments: a crash in
+            # the tool is an UnexpectedToolError, whatever its cause.
+            cause = exc.__cause__
+            if isinstance(exc, UnexpectedToolError) or not isinstance(
+                cause, ValidationError
+            ):
+                raise
+            declared = _STATEMENT_ARGUMENTS[name]
+            names = {
+                str(err["loc"][0])
+                if err["loc"] and err["loc"][0] in declared
+                else "arguments"
+                for err in cause.errors()
+            }
+            return _bad_argument(name, sorted(names))
+
+
 # ---------------------------------------------------------------------------
 # Server
 # ---------------------------------------------------------------------------
@@ -712,7 +808,9 @@ def build_server(
         msg = "pass exactly one of store and store_root"
         raise ValueError(msg)
     files = store or LocalEvidenceStore(cast("Path", store_root))
-    server: MCPServer = MCPServer(name="receipt-index", instructions=_INSTRUCTIONS)
+    server: MCPServer = _StatementServer(
+        name="receipt-index", instructions=_INSTRUCTIONS
+    )
 
     @contextmanager
     def snapshot() -> Iterator[psycopg.Connection[dict[str, Any]]]:

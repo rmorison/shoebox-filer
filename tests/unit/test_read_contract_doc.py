@@ -98,3 +98,29 @@ def test_the_documented_serialisation_is_the_gates_one() -> None:
     ).encode("utf-8")
 
     assert documented == canonical_json(_account(form))
+
+
+def _table_row(text: str, first_cell: str) -> str:
+    """The contract table row whose first cell is ``first_cell``."""
+    found = re.search(rf"^\| {re.escape(first_cell)} \|.*$", text, re.MULTILINE)
+    assert found, f"no {first_cell} row in the contract"
+    return found.group(0)
+
+
+def test_invalid_argument_names_every_argument_it_can_carry() -> None:
+    row = _table_row(_DOC.read_text(), "`invalid_argument`")
+    for name in (
+        "limit",
+        "offset",
+        "revision",
+        "account_ordinal",
+        "cursor",
+        "statement_id",
+        "arguments",
+    ):
+        assert f"`{name}`" in row, name
+
+
+def test_a_column_totals_side_may_be_null() -> None:
+    row = _table_row(_DOC.read_text(), "`column_totals`")
+    assert "`credits` and `debits` are each null" in row
