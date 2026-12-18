@@ -172,7 +172,7 @@ Statement text, the model's requests and its replies stay inside the process tha
 - The `anthropic`, `httpx` and `httpcore` loggers are held at INFO or above, whatever the app's level.
 - No tracing or APM agent and no error reporter that captures frame locals may run in either container: [server deployment, 8.10](../../user/server-deployment.md#810-error-reporters-and-debug-logging).
 
-The production account is shared with the ledger's service. No change here may mount the Docker socket into a container or give the extraction model tools.
+The production account is shared with the ledger's service, which sets two rules for any change here: no container gains control of the Docker daemon or the host, and the extraction model gets no tools. The full rules are in [server deployment, 11.6](../../user/server-deployment.md#116-two-rules-for-changes-to-this-service).
 
 ## Cost
 
