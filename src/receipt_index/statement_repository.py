@@ -438,7 +438,10 @@ def all_statement_ids(conn: psycopg.Connection[dict[str, Any]]) -> list[UUID]:
 def republish_all(conn: psycopg.Connection[dict[str, Any]]) -> int:
     """Republish every statement, committing after each one.
 
-    See :func:`republish_each`. Returns how many were republished.
+    See :func:`republish_each`. Returns how many were republished. A
+    database error, like a missing statement, arrives as
+    :class:`RepublishStoppedError` (a ``LookupError``); its ``error_class``
+    is set only for the database error.
     """
     return len(republish_each(conn, all_statement_ids(conn)))
 

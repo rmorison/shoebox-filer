@@ -28,6 +28,7 @@ carries none, and every other error is recorded by its type (see
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import sys
@@ -1056,6 +1057,12 @@ class StatementRerunError(Exception):
     new revision can't be read back before the commit."""
 
 
+class StatementCommitUnknownError(Exception):
+    """The connection failed with the rerun's commit in flight, and no reply
+    came: its new revision may or may not have been written. Carries the
+    error's class only."""
+
+
 @dataclass(frozen=True)
 class RerunOutcome:
     """A rerun's new revision, as written."""
@@ -1090,7 +1097,10 @@ def rerun_statement(
     match the statement's hash, or a new revision that can't be read back),
     :class:`StatementItemError` (a read or the gates failed) or
     :class:`~receipt_index.statement_extraction.StatementCallError` (a model
-    call failed). Any of them writes nothing.
+    call failed). Any of them writes nothing. A database refusal is raised
+    as is, and writes nothing either. If the connection fails with the commit
+    in flight and no reply, it raises :class:`StatementCommitUnknownError`:
+    the new revision may or may not have been written.
     """
     current = get_revision(conn, statement_id)
     location = original_location(conn, statement_id)
@@ -1151,9 +1161,16 @@ def rerun_statement(
             # nothing after the commit can fail the rerun but the report.
             msg = "the new revision can't be read back; nothing was written"
             raise StatementRerunError(msg)
-        conn.commit()
+        try:
+            conn.commit()
+        except psycopg.Error as exc:
+            if exc.sqlstate is not None:
+                raise  # The server refused the commit: nothing was written.
+            raise StatementCommitUnknownError(type(exc).__name__) from exc
     except BaseException:
-        conn.rollback()
+        # A rollback on a dead connection fails too; the first error stands.
+        with contextlib.suppress(psycopg.Error):
+            conn.rollback()
         raise
     logger.info(
         "Statement %s rerun: revision %s, %s, %s",

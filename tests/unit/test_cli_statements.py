@@ -761,6 +761,88 @@ def test_a_rerun_whose_revision_is_not_read_back_commits_nothing() -> None:
     conn.rollback.assert_called_once_with()
 
 
+def _rerun_to_commit(conn: MagicMock) -> None:
+    """Run rerun_statement to its commit, the model and writes stubbed."""
+    from receipt_index import statements as module
+
+    store = MagicMock(name="store")
+    store.open.return_value.__enter__.return_value.read.return_value = b"%PDF"
+    location = {"ref": "ref", "source_sha256": module.hashlib.sha256(b"%PDF").digest()}
+    with (
+        patch.object(module, "get_revision", return_value={"revision": 3}),
+        patch.object(module, "original_location", return_value=location),
+        patch.object(module, "refuse_instrumentation"),
+        patch.object(module, "quiet_payload_loggers"),
+        patch.object(module, "extract_statement"),
+        patch.object(module, "lock_feed"),
+        patch.object(module, "_write_run"),
+        patch.object(module, "set_current_revision", return_value=99),
+    ):
+        module.rerun_statement(
+            conn, store, UUID(_ID), agents=MagicMock(), llm_model="test-model"
+        )
+
+
+def test_a_rerun_whose_commit_is_cut_off_says_the_write_is_unknown() -> None:
+    import psycopg
+
+    from receipt_index.statements import StatementCommitUnknownError
+
+    conn = MagicMock(name="conn")
+    conn.execute.return_value.fetchone.return_value = {"revision": 4}
+    # The opening commit, then the write's, cut off with no server reply.
+    conn.commit.side_effect = [None, psycopg.OperationalError(_PLANTED)]
+    conn.rollback.side_effect = psycopg.OperationalError("the connection is closed")
+    with pytest.raises(StatementCommitUnknownError) as unknown:
+        _rerun_to_commit(conn)
+    # The failed rollback doesn't hide it, and only the class is carried.
+    assert str(unknown.value) == "OperationalError"
+
+
+def test_a_rerun_whose_commit_the_server_refuses_wrote_nothing() -> None:
+    import psycopg
+
+    conn = MagicMock(name="conn")
+    conn.execute.return_value.fetchone.return_value = {"revision": 4}
+    # A refusal with an SQLSTATE: the server rolled the write back.
+    conn.commit.side_effect = [None, psycopg.errors.SerializationFailure()]
+    with pytest.raises(psycopg.errors.SerializationFailure):
+        _rerun_to_commit(conn)
+    conn.rollback.assert_called_once_with()
+
+
+def test_rerun_says_a_cut_off_commit_may_have_written(
+    config_file: Path, snapshot: MagicMock
+) -> None:
+    from receipt_index.statements import StatementCommitUnknownError
+
+    with _rerun_yes(StatementCommitUnknownError("OperationalError"), {None: _REVISION}):
+        result = _invoke(config_file, "rerun", _ID, "--yes")
+    assert result.exit_code == 1
+    assert "nothing was written" not in result.output
+    assert (
+        "Error: the connection failed while the rerun was committing "
+        "(OperationalError), so whether a new revision was written is unknown. "
+        f"Check with `statements show {_ID}`."
+    ) in result.stderr
+
+
+def test_a_revision_missing_at_read_back_names_the_written_revision(
+    config_file: Path, snapshot: MagicMock
+) -> None:
+    with (
+        _rerun_yes(RerunOutcome(3, 4, 99), {None: _REVISION, 4: None}),  # type: ignore[dict-item]
+        patch("receipt_index.statement_repository.statement_exists", return_value=True),
+    ):
+        result = _invoke(config_file, "rerun", _ID, "--yes")
+    assert result.exit_code == 1
+    assert "no revision 4" not in result.output
+    assert (
+        "revision 4 was written and made current, but reading it back failed "
+        "(LookupError)."
+    ) in result.stderr
+
+
 def test_republish_each_counts_the_ones_before_a_database_error() -> None:
     import psycopg
 

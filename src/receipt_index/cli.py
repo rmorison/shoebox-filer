@@ -3288,14 +3288,22 @@ def _run_summary(rev: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, A
 
 
 def _read_summary(
-    config: AppConfig, uid: UUID, revision: int | None = None
+    config: AppConfig, uid: UUID, revision: int | None = None, *, exits: bool = True
 ) -> tuple[dict[str, Any], str]:
     """A revision's summary (the current one by default) and the statement's
-    hash, or exit 1."""
-    from receipt_index.statement_repository import get_accounts
+    hash, or exit 1. With ``exits`` false, a missing revision raises
+    LookupError instead, for a caller with more to say."""
+    from receipt_index.statement_repository import get_accounts, get_revision
 
     with _statement_snapshot(config.database.url) as conn:
-        rev = _read_revision(conn, uid, revision)
+        if exits:
+            rev = _read_revision(conn, uid, revision)
+        else:
+            found = get_revision(conn, uid, revision)
+            if found is None:
+                msg = "no such revision"
+                raise LookupError(msg)
+            rev = found
         rows = get_accounts(conn, rev["revision_id"])
     return _run_summary(rev, rows), bytes(rev["source_sha256"]).hex()
 
@@ -3351,6 +3359,7 @@ def statements_rerun(
     from receipt_index.statement_extraction import StatementCallError
     from receipt_index.statements import (
         RerunOutcome,
+        StatementCommitUnknownError,
         StatementItemError,
         StatementRerunError,
         rerun_statement,
@@ -3427,6 +3436,12 @@ def statements_rerun(
                 f"({type(exc).__name__}). Read it with "
                 f"`statements show {uid} --revision {written.revision}`."
             )
+        if isinstance(exc, StatementCommitUnknownError):
+            _fail(
+                "Error: the connection failed while the rerun was committing "
+                f"({exc}), so whether a new revision was written is unknown. "
+                f"Check with `statements show {uid}`."
+            )
         if isinstance(exc, StatementRerunError):
             _fail(f"Error: {exc}")
         if isinstance(exc, StatementItemError | StatementCallError):
@@ -3445,9 +3460,11 @@ def statements_rerun(
     # Report the revisions this run read and wrote, not whatever is current
     # now: another write can land between the commit and these reads.
     try:
-        current, _ = _read_summary(config, uid, outcome.revision)
+        current, _ = _read_summary(config, uid, outcome.revision, exits=False)
         if outcome.previous_revision != previous["revision"]:
-            previous, _ = _read_summary(config, uid, outcome.previous_revision)
+            previous, _ = _read_summary(
+                config, uid, outcome.previous_revision, exits=False
+            )
     except Exception as exc:
         # Any error, by class only: the write is committed whatever failed.
         _fail(
