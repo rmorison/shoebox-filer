@@ -1640,7 +1640,7 @@ tail -n 20 data/mcp-logs/mcp-access.jsonl
 
 A second service, the ledger, runs on the same server under the same account as this one, and shares its Docker daemon. On [rootless Docker](#rootless-docker) that means the same user service, the same `rootless` context and the same linger. This section says what is shared and what each service leaves alone. The ledger's own runbook is a separate document.
 
-**No coding agent ever works in this account.** That is the operator's condition for sharing it. Agents work only in development accounts. An MCP client that connects over SSH ([section 10](#10-read-only-mcp-server)) runs one command in the account and doesn't work in it.
+**No coding agent ever works in this account.** That is the operator's condition for sharing it. Agents work only in development accounts. An MCP client that connects over SSH ([section 10](#10-read-only-mcp-server)) runs one command in the account and doesn't work in it. The ledger's key enforces that ([11.5](#115-how-the-ledger-reaches-this-service)). The laptop route in section 10 relies on the client's configuration.
 
 ### 11.1 What belongs to the other service
 
@@ -1698,7 +1698,7 @@ Only through the read-only MCP server ([section 10](#10-read-only-mcp-server)). 
 restrict,from="<ledger source address>",command="docker compose -p receipt-index exec -T scheduler receipt-index mcp" ssh-ed25519 AAAA... ledger-mcp
 ```
 
-`restrict` turns off port, agent and X11 forwarding and a terminal, among others. `from=` accepts the key only from the address the ledger connects from. `command=` runs the MCP server whatever the client asks for. The ledger holds no database login of its own: the MCP server uses this service's read login. The MCP server runs inside this service's scheduler container, which has no Docker socket mounted.
+`restrict` turns off port, agent and X11 forwarding and a terminal, among others. `from=` accepts the key only from the address the ledger connects from. Take that address from sshd's log of the ledger's first connection: on rootless Docker it is usually the host's own address, and on rootful Docker the ledger container's bridge address or subnet. `command=` runs the MCP server whatever the client asks for. The ledger holds no database login of its own: the MCP server uses this service's read login. The MCP server runs inside this service's scheduler container, which has no Docker socket mounted.
 
 The forced command runs through the account's non-interactive shell, which may not read a shell startup file. On [rootless Docker](#rootless-docker) it finds the daemon through the `rootless` context that `docker context use rootless` saved, not through a `DOCKER_HOST` set in a startup file.
 
@@ -1708,5 +1708,5 @@ The forced command names the Compose project `receipt-index` and the service `sc
 
 The shared account is safe only while both hold:
 
-- **No change gives a container control of the Docker daemon or the host.** That means no Docker socket mounted into a container, and nothing equivalent: no `privileged: true`, `pid: host`, `network_mode: host` or `group_add` of the `docker` group, and no bind mount of the daemon's runtime directory (on rootless Docker, under `$XDG_RUNTIME_DIR`) or its data root. A container with any of these can control the daemon, and with it the other service's containers and volumes.
+- **No change gives a container control of the Docker daemon or the host.** That means no Docker socket mounted into a container, and nothing equivalent: no `privileged: true`, `pid: host` or `network_mode: host`, no `docker` group added alongside a mounted socket, and no bind mount of the daemon's runtime directory (on rootless Docker, under `$XDG_RUNTIME_DIR`) or its data root. Each of these either controls the daemon or reaches past the container into the host, and with it the other service's containers, volumes and loopback ports.
 - **No change gives the extraction model tools.** Tools here means anything the model can call or run: tool or function calling, MCP servers, or code execution on the extraction agent ([ADR-0002](../engineering/adr/0002-llm-extraction-via-pydantic-ai.md)). The model reads untrusted email and documents. Without tools, all it can do is return the structured result the service validates.
