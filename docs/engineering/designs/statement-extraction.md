@@ -110,7 +110,7 @@ The mask over-cuts by design (long reference numbers, some dates). Its known lim
 
 Pure functions (`statement_gates.py`) turn the first pass and the account extractions into statuses. Each account gets the first failure class that applies:
 
-1. `too_many_lines`: its call hit the output ceiling. Nothing was read, so no other gate runs, and the account doesn't count as dropped;
+1. `too_many_lines`: its call hit the output ceiling. It is tested first, so no other gate applies and the account doesn't count as dropped (it has no lines or balances, since nothing was read);
 2. `empty_account`: a deposit or card account with no lines that isn't dormant (equal printed balances), or a loan with no printed figure;
 3. `no_beginning_balance`, `no_ending_balance`;
 4. `undated`: a posted date that can't be placed in a year;
@@ -124,7 +124,7 @@ An account with none of these is `clean`; a loan account with figures is `figure
 The statement then gets one status:
 
 - `rejected`: not an extractable statement (above);
-- `held`, with the first hold reason that applies: `no_accounts`, `dropped_account` (a listed account came back `empty_account`: the call found nothing for it, or its pages lie past the document's), `account_count_mismatch` (the printed count disagrees with the list), `no_usable_account`. The first three mark every account `held_by_statement`, and each keeps its own class;
+- `held`, with the first hold reason that applies: `no_accounts`, `dropped_account` (a listed account came back `empty_account`: the call found nothing for it, its pages lie past the document's, or it is a loan that prints no figure at all), `account_count_mismatch` (the printed count disagrees with the list), `no_usable_account`. The first three mark every account `held_by_statement`, and each keeps its own class;
 - `incomplete`: some accounts usable and some held;
 - `complete`: every account clean or a loan with figures.
 

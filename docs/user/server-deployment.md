@@ -1565,7 +1565,7 @@ docker compose -f deploy/docker-compose.yml exec scheduler receipt-index stateme
 docker compose -f deploy/docker-compose.yml exec scheduler receipt-index statements show <statement-id>
 ```
 
-Check each status, and for any account held, its failure class ([Troubleshooting](troubleshooting.md#statements)). Only then drop the backlog. Each statement costs about a cent or two of model calls; `statements rerun <statement-id>` without `--yes` shows the current revision's tokens, with no model call and no write.
+Check each status, and for any account held, its failure class ([Troubleshooting](troubleshooting.md#statements)). Only then drop the backlog. At today's Haiku prices a statement costs about a cent or two of model calls (the design's [Cost](../engineering/designs/statement-extraction.md#cost) section); `statements rerun <statement-id>` without `--yes` shows the current revision's tokens, with no model call and no write.
 
 **7. Tell the ledger** the contract is live. It reads through the MCP server's statement tools under the [statement read contract](../engineering/designs/statement-read-contract.md).
 
@@ -1574,8 +1574,11 @@ Check each status, and for any account held, its failure class ([Troubleshooting
 **Rolling back.** In this order:
 
 1. **Stop intake:** comment the statement source out of `deploy/receipt-index.yaml` and `restart ingest`. Its pending retries stay statement items, and nothing selects them while no statement source is configured. Receipts are untouched throughout.
-2. **Remove the data, only if wanted:** `goto 22` takes back 000024 and 000023 (the statement tables and every row in them), run as [8.7](#87-recording-renditions-after-the-provenance-schema) shows. Run it on the release you are leaving, before step 3: an older checkout has no down files for 000023 and 000024. The stored originals stay on disk, in the evidence-store tables and in the Dropbox mirror; nothing lists them, so remove them by hand if ever needed.
-3. **Only then, if needed, redeploy the previous release.** An image from before statements ignores the `documents` key, so with the source still in the config it would read the statement folder as receipts. With the source removed, it never picks up a statement item, and it doesn't use the statement tables.
+2. **Then, only if wanted, remove the data and redeploy the previous release, together.** Do both or neither: the current release's MCP server checks its grants on the statement tables at start, so with the tables gone and the current release still running, `receipt-index mcp` won't start, and the ledger loses receipts as well as statements. Tell the ledger first: its statement tools stop working.
+   1. On the release you are leaving, `goto 22` takes back 000024 and 000023 (the statement tables and every row in them), run as [8.7](#87-recording-renditions-after-the-provenance-schema) shows. An older checkout has no down files for 000023 and 000024, so this comes before the checkout.
+   2. Then redeploy the previous release. An image from before statements ignores the `documents` key, so with the source still in the config it would read the statement folder as receipts. With the source removed (step 1), it never picks up a statement item.
+
+   The stored originals stay on disk, in the `stored_files` and `file_locations` tables and in the Dropbox mirror; nothing lists them, so remove them by hand if ever needed.
 
 ## 9. Searching from the laptop
 

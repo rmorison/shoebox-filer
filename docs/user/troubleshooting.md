@@ -163,11 +163,13 @@ See [Statements](getting-started.md#8-statements-optional) in Getting Started fo
 
 ### A statement is held
 
-A held statement serves none of its lines, or serves only its clean accounts' lines when it is `incomplete`. `statements show <statement-id>` gives the statement's hold reason and, for each account, its status, failure class, difference and page range. The most common:
+A held statement serves none of its lines, or serves only its clean accounts' lines when it is `incomplete`. `statements show <statement-id>` gives the statement's hold reason and, for each account, its status, failure class, difference and page range. Every failure class and hold reason is in the [design's gates](../engineering/designs/statement-extraction.md#the-gates); the ones that need explaining:
 
 - `does_not_foot`: the beginning balance plus the extracted lines differs from the ending balance; the difference and pages say where to look.
 - `date_out_of_period`, `balance_chain_break`, `totals_mismatch`: a line's date, a printed running balance or a printed total disagrees with the lines.
-- `no_beginning_balance`: the statement prints none. It stays held; the previous statement's balance is never carried over.
+- `empty_account`: no lines and unequal balances, or a loan with no printed figure. It also holds the statement as `dropped_account`.
+- `undated`: a line's date has no year and the period doesn't place it.
+- `no_beginning_balance`, `no_ending_balance`: the statement prints none for the account. It stays held; a balance is never carried over from the previous statement.
 - `too_many_lines`: the account is too long for one model call. It stays held.
 - `dropped_account` or `account_count_mismatch` on the statement: the account list can't be trusted, so every account is held, each keeping its own class.
 
