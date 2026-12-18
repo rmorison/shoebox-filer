@@ -570,7 +570,7 @@ _MAX_ECHOED_ID = 64
 
 
 def _clip(value: str) -> str:
-    """Bound a client-supplied ID before it is logged or echoed back."""
+    """Bound a client-supplied value (an ID, an amount) before it is echoed."""
     if len(value) <= _MAX_ECHOED_ID:
         return value
     return f"{value[:_MAX_ECHOED_ID]}... ({len(value)} chars)"

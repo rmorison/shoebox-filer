@@ -412,9 +412,10 @@ class TestRefusals:
         value = "9" * 5000 + "x"
         result = _call(_server(*store), "search_receipts", {"amount": value})
         assert result.is_error is True
-        assert _text(result).startswith("invalid_argument: Invalid decimal value")
-        assert value not in _text(result)
-        assert len(_text(result)) < 200
+        assert _text(result) == (
+            "invalid_argument: Invalid decimal value for amount: "
+            f"{'9' * 64}... (5001 chars)"
+        )
 
     @pytest.mark.usefixtures("db")
     def test_a_schema_refusal_has_no_code(self, store: tuple[Path, Path]) -> None:
