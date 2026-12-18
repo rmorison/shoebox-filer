@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -431,6 +432,7 @@ def test_tools_against_database_in_process(
 
     none = r["none"].structured_content
     assert none == {
+        "contract_version": 1,
         "receipts": [],
         "total": 0,
         "limit": 50,
@@ -560,3 +562,63 @@ def test_an_original_no_statement_points_at_shows_in_no_tool(
         assert "statement.pdf" not in out
         assert locator not in out
         assert digest.hex() not in out
+
+
+_MONEY = re.compile(r"(0|[1-9][0-9]*)\.[0-9]{2}")
+
+
+@pytest.mark.usefixtures("roles")
+def test_the_receipt_read_contract_over_stdio(
+    pg_conn: psycopg.Connection[dict[str, Any]],
+    config_file: Path,
+    tmp_path: Path,
+    seeded: list[str],
+) -> None:
+    """The contract's version, formats and codes, on the wire from a real row."""
+    pg_conn.execute(
+        "UPDATE receipt.receipts SET paid_amount = 0, payment_last4 = '1234'"
+        " WHERE id = %s",
+        (seeded[0],),
+    )
+    pg_conn.commit()
+    missing = "019572a0-0000-7000-8000-0000000000ff"
+
+    async def session() -> dict[str, CallToolResult]:
+        async with Client(
+            _params(config_file, tmp_path / "log", _dsn(_READ_ROLE))
+        ) as c:
+            return {
+                "one": await c.call_tool("get_receipt", {"receipt_id": seeded[0]}),
+                "page": await c.call_tool("search_receipts", {"limit": 1}),
+                "missing": await c.call_tool("get_receipt", {"receipt_id": missing}),
+                "bad": await c.call_tool("search_receipts", {"last4": "12"}),
+            }
+
+    out = anyio.run(session)
+
+    one = out["one"].structured_content
+    assert one is not None
+    assert one["contract_version"] == 1
+    assert one["paid_amount"] == "0.00"
+    assert one["payment_last4"] == "1234"
+    assert one["kind"] == "purchase"
+    assert one["merged_into_id"] is None
+    for field in ("amount", "paid_amount", "effective_amount"):
+        assert _MONEY.fullmatch(one[field]), field
+    assert one["currency"] == "USD"
+    assert one["receipt_date"] == "2025-06-20"
+    assert json.loads(out["one"].content[0].text) == one  # type: ignore[union-attr]
+
+    page = out["page"].structured_content
+    assert page is not None
+    assert page["contract_version"] == 1
+    assert page["next_offset"] == 1
+
+    assert out["missing"].is_error is True
+    assert out["missing"].content[0].text == (  # type: ignore[union-attr]
+        f"not_found: Receipt not found: {missing}"
+    )
+    assert out["bad"].is_error is True
+    assert out["bad"].content[0].text == (  # type: ignore[union-attr]
+        "invalid_argument: last4 must be exactly four digits"
+    )

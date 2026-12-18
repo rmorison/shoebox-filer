@@ -15,6 +15,11 @@ Every ``get_receipt_file`` call is recorded as one JSON line in an access log
 (and echoed at INFO on stderr). If the log can't be written, the file is not
 returned.
 
+``search_receipts`` and ``get_receipt`` serve the receipt read contract
+(``docs/engineering/designs/receipt-read-contract.md``): a
+``contract_version`` in each result, and a refusal whose text starts with a
+stable code.
+
 The statement tools (plan U7) serve the statement read contract
 (``docs/engineering/designs/statement-read-contract.md``). Their free text is
 stored masked; each field is checked against the mask's bound before it
@@ -36,6 +41,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, ParamSpec, cas
 from uuid import UUID
 
 import psycopg
+import pydantic_core
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp_types import (
@@ -62,6 +68,13 @@ from receipt_index.models import (  # noqa: TC001 (pydantic resolves them)
     ProvenanceSummary,
 )
 from receipt_index.paging import next_offset, page_envelope
+from receipt_index.receipt_contract import (
+    INVALID_ARGUMENT,
+    INVALID_ID,
+    NOT_FOUND,
+    RECEIPT_CONTRACT_VERSION,
+    ReceiptContractError,
+)
 from receipt_index.statement_contract import (
     STATEMENT_CONTRACT_VERSION as STATEMENT_CONTRACT_VERSION,  # re-exported
 )
@@ -126,6 +139,9 @@ provisional. order_number and the payment
 fields (payment_method, payment_last4, payer) are as printed on the receipt,
 and null when it doesn't show them; payment_last4 is only ever the last four
 digits.
+search_receipts and get_receipt follow the receipt read contract
+(contract_version is in each result); a refusal from either starts with a
+code (not_found, invalid_id, invalid_argument), then ': ' and a message.
 Use search_receipts to find receipts (paged: keep calling with next_offset
 until it is null, and compare the count with total), get_receipt for one
 receipt's metadata, get_receipt_file for its PDF, and list_failures for
@@ -205,7 +221,7 @@ class ReceiptOut(BaseModel):
         description=(
             "What this transaction charged to the payer's payment methods (for a "
             "refund, what it returned), as a decimal string. Null when not "
-            "known; '0' when nothing was charged, as on an unpaid invoice."
+            "known; '0.00' when nothing was charged, as on an unpaid invoice."
         )
     )
     effective_amount: str = Field(
@@ -316,9 +332,26 @@ class ReceiptOut(BaseModel):
     file: FileRef
 
 
+class ReceiptResult(ReceiptOut):
+    """``get_receipt``'s result: the receipt, and the contract's version."""
+
+    contract_version: int = Field(
+        description=(
+            "The receipt read contract's version (1). The statement tools' "
+            "contract_version is versioned separately."
+        )
+    )
+
+
 class SearchResult(BaseModel):
     """One page of search results."""
 
+    contract_version: int = Field(
+        description=(
+            "The receipt read contract's version (1). The statement tools' "
+            "contract_version is versioned separately."
+        )
+    )
     receipts: list[ReceiptOut]
     total: int = Field(description="Number of receipts matching the filters.")
     limit: int
@@ -548,7 +581,7 @@ def _parse_uuid(value: str) -> UUID:
         return UUID(value)
     except ValueError:
         msg = f"Invalid UUID: {_clip(value)}"
-        raise ToolError(msg) from None
+        raise ReceiptContractError(INVALID_ID, msg) from None
 
 
 def _parse_amount(value: str | None, name: str) -> Decimal | None:
@@ -558,10 +591,10 @@ def _parse_amount(value: str | None, name: str) -> Decimal | None:
         amount = Decimal(value)
     except InvalidOperation:
         msg = f"Invalid decimal value for {name}: {value}"
-        raise ToolError(msg) from None
+        raise ReceiptContractError(INVALID_ARGUMENT, msg) from None
     if not amount.is_finite():
         msg = f"Invalid decimal value for {name}: {value}"
-        raise ToolError(msg)
+        raise ReceiptContractError(INVALID_ARGUMENT, msg)
     return amount
 
 
@@ -571,7 +604,7 @@ def _parse_text(value: str | None, name: str) -> str | None:
     text = value.strip()
     if not text:
         msg = f"{name} must not be blank"
-        raise ToolError(msg)
+        raise ReceiptContractError(INVALID_ARGUMENT, msg)
     return text
 
 
@@ -581,7 +614,7 @@ def _parse_last4(value: str | None) -> str | None:
     text = value.strip()
     if not _FOUR_DIGITS.fullmatch(text):
         msg = "last4 must be exactly four digits"
-        raise ToolError(msg)
+        raise ReceiptContractError(INVALID_ARGUMENT, msg)
     return text
 
 
@@ -590,6 +623,52 @@ _FOUR_DIGITS = re.compile(r"[0-9]{4}")
 
 def _decimal_str(value: Decimal | None) -> str | None:
     return None if value is None else str(value)
+
+
+# ---------------------------------------------------------------------------
+# Receipt contract helpers
+# ---------------------------------------------------------------------------
+
+
+def _receipt_refuses(
+    tool: Callable[_P, CallToolResult],
+) -> Callable[_P, CallToolResult]:
+    """Return a receipt tool's refusal as an error result, code first.
+
+    Returned, not raised: the SDK prefixes a raised ``ToolError``'s message
+    with ``Error executing tool <name>:``, and the contract promises the
+    code at the start.
+    """
+
+    @functools.wraps(tool)
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> CallToolResult:
+        try:
+            return tool(*args, **kwargs)
+        except ReceiptContractError as exc:
+            return CallToolResult(
+                content=[TextContent(type="text", text=str(exc))], is_error=True
+            )
+
+    return run
+
+
+def _receipt_result(model: BaseModel) -> CallToolResult:
+    """A receipt tool's result, built as the SDK builds one from the model.
+
+    The text is the SDK's own serialisation (raw UTF-8, two-space indent),
+    not ``json.dumps``, so it stays what it was before the tools returned a
+    ``CallToolResult``; the SDK still validates the structured content
+    against the advertised output schema.
+    """
+    return CallToolResult(
+        content=[
+            TextContent(
+                type="text",
+                text=pydantic_core.to_json(model, fallback=str, indent=2).decode(),
+            )
+        ],
+        structured_content=model.model_dump(mode="json", by_alias=True),
+    )
 
 
 def _client_info(ctx: Context) -> dict[str, str | None]:
@@ -845,6 +924,7 @@ def build_server(
         return FailureOut(**data)
 
     @server.tool(annotations=_READ_ONLY_TOOL)
+    @_receipt_refuses
     def search_receipts(
         vendor: Annotated[
             str | None, Field(description="Vendor name substring.")
@@ -897,7 +977,7 @@ def build_server(
         ] = False,
         limit: Limit = DEFAULT_PAGE_SIZE,
         offset: Offset = 0,
-    ) -> SearchResult:
+    ) -> Annotated[CallToolResult, SearchResult]:
         """Search receipts. Filters combine with AND; newest first.
 
         The amount filters match the effective amount (paid when known,
@@ -908,7 +988,7 @@ def build_server(
         """
         if amount is not None and (amount_min is not None or amount_max is not None):
             msg = "amount cannot be combined with amount_min/amount_max"
-            raise ToolError(msg)
+            raise ReceiptContractError(INVALID_ARGUMENT, msg)
         filters: dict[str, Any] = {
             "vendor": vendor,
             "amount": _parse_amount(amount, "amount"),
@@ -929,18 +1009,22 @@ def build_server(
                 conn,
                 repository.search_receipts(conn, **filters, limit=limit, offset=offset),
             )
-        return SearchResult(
-            receipts=[receipt_out(r) for r in page],
-            total=total,
-            limit=limit,
-            offset=offset,
-            next_offset=next_offset(offset, len(page), total),
+        return _receipt_result(
+            SearchResult(
+                contract_version=RECEIPT_CONTRACT_VERSION,
+                receipts=[receipt_out(r) for r in page],
+                total=total,
+                limit=limit,
+                offset=offset,
+                next_offset=next_offset(offset, len(page), total),
+            )
         )
 
     @server.tool(annotations=_READ_ONLY_TOOL)
+    @_receipt_refuses
     def get_receipt(
         receipt_id: Annotated[str, Field(description="Receipt UUID.")],
-    ) -> ReceiptOut:
+    ) -> Annotated[CallToolResult, ReceiptResult]:
         """Get one receipt's metadata and file reference by ID."""
         uid = _parse_uuid(receipt_id)
         with snapshot() as conn:
@@ -950,9 +1034,13 @@ def build_server(
         if receipt is None:
             # The canonical form: UUID() accepts padded input (any number of
             # hyphens, braces, a urn: prefix), which must not be echoed back.
-            msg = f"Receipt not found: {uid}"
-            raise ToolError(msg)
-        return receipt_out(receipt)
+            # The text before the contract kept it whole after the code, for
+            # contract version 1: a client may still match on it.
+            raise ReceiptContractError(NOT_FOUND, f"Receipt not found: {uid}")
+        out = receipt_out(receipt)
+        return _receipt_result(
+            ReceiptResult(**out.model_dump(), contract_version=RECEIPT_CONTRACT_VERSION)
+        )
 
     @server.tool(annotations=_READ_ONLY_TOOL)
     def get_receipt_file(
