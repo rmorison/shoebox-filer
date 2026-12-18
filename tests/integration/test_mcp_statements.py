@@ -406,9 +406,10 @@ def test_a_row_the_mask_would_cut_is_withheld(
     )
 
     assert _refusal(result).startswith("withheld: ")
-    # The refusal names the statement and the revision, a clock reading in
-    # microseconds: either can hold a planted group by chance. Only those two
-    # known values are cut; a planted value anywhere else stays in the text.
+    # The refusal names the statement, a random UUID, and the revision, a
+    # clock reading in microseconds: either can hold a planted group by
+    # chance. Only those two known values are cut; a planted value anywhere
+    # else stays in the text.
     out = _dump(result)
     named = f"statement {statement_id} revision {revision}:"
     assert out.count(named) == 1

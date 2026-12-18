@@ -446,7 +446,10 @@ def _assert_withheld(result: CallToolResult, log_path: Path, field: str) -> None
 
 @pytest.fixture()
 def colliding_clock() -> Iterator[None]:
-    """Stamp every access log entry with ``_COLLIDING_TIME``."""
+    """Stamp the statement tools' access log entries with ``_COLLIDING_TIME``.
+
+    ``get_receipt_file`` builds its entry in ``mcp_server``, on its own clock.
+    """
     with patch("receipt_index.access_log.datetime", wraps=datetime) as clock:
         clock.now.return_value = _COLLIDING_TIME
         yield
