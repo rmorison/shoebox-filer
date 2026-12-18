@@ -113,7 +113,7 @@ Pure functions (`statement_gates.py`) turn the first pass and the account extrac
 1. `too_many_lines`: its call hit the output ceiling. It is tested first, so no other gate applies and the account doesn't count as dropped (it has no lines or balances, since nothing was read);
 2. `empty_account`: a deposit or card account with no lines that isn't dormant (equal printed balances), or a loan with no printed figure;
 3. `no_beginning_balance`, `no_ending_balance`;
-4. `undated`: a posted date that can't be placed in a year;
+4. `undated`: a posted date printed without a year, with no period to place it in, or one that fits more than one year of a long period;
 5. `does_not_foot`: beginning balance plus lines isn't the ending balance, to the cent; the difference is kept;
 6. `date_out_of_period`: a posted date outside the account's period, with 7 days' grace before it on card lines;
 7. `balance_chain_break`: printed running balances that don't follow, walked in date order;
