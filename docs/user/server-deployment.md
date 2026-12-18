@@ -1666,7 +1666,7 @@ Read from `deploy/docker-compose.yml`. The other service avoids these names and 
 | Bind mounts | under the clone root: `data/receipts`, `data/backups`, `data/mcp-logs`, `rclone-config`, and files in `deploy/` |
 | Images | `receipt-index`, built locally, `postgres:18`, and `busybox` on rootless Docker |
 
-Image tags aren't scoped to a Compose project: every tag is daemon-wide. A build in the other service that tagged an image `receipt-index` would replace this one's. Public images such as `postgres:18` may be used by both services, so neither removes one without checking that no container of the other uses it.
+Image tags aren't scoped to a Compose project: every tag is daemon-wide. A build in the other service that tagged an image `receipt-index` would replace this one's. Public images such as `postgres:18` may be used by both services, so neither removes one without checking that the other service doesn't use it. A check of containers isn't enough: the ledger's timers and this service's `busybox` runs use images that have no container between runs.
 
 ### 11.3 Compose commands: project by name, never by environment
 
@@ -1680,7 +1680,7 @@ The commands in this guide are correct while neither variable is set. Where in d
 
 Neither service's runbook may use a command that cleans up across the whole daemon: no `docker system prune`, `docker container prune`, `docker network prune`, `docker image prune -a` or `docker volume prune`, with or without `-a`/`--all` or `--volumes`. A stopped container, or a network, volume or image no container uses (for example after a project's `down`), may belong to the other service, and those commands would remove it.
 
-Plain `docker image prune`, without `-a`, is the one exception. It removes only dangling images, which no tag names and no container uses, such as this service's old images after a rebuild in [8.1](#81-upgrade). It removes the other service's dangling images too, but those are unnamed and unused, so neither service loses anything it runs or can name.
+Plain `docker image prune`, without `-a`, is the one exception. It removes only dangling images, which no tag names and no container uses, such as this service's old images after a rebuild in [8.1](#81-upgrade). It removes the other service's dangling images too, but those are unnamed and unused, so neither service loses an image it runs or names by tag. A script that runs an old build by image ID, for a rollback, tags it first.
 
 Clean up by project only:
 
@@ -1698,7 +1698,13 @@ Only through the read-only MCP server ([section 10](#10-read-only-mcp-server)). 
 restrict,from="<ledger source address>",command="docker compose -p receipt-index exec -T scheduler receipt-index mcp" ssh-ed25519 AAAA... ledger-mcp
 ```
 
-`restrict` turns off port, agent and X11 forwarding and a terminal, among others. `from=` accepts the key only from the address the ledger connects from. Take that address from sshd's log of the ledger's first connection: on rootless Docker it is usually the host's own address, and on rootful Docker the ledger container's bridge address or subnet. `command=` runs the MCP server whatever the client asks for. The ledger holds no database login of its own: the MCP server uses this service's read login. The MCP server runs inside this service's scheduler container, which has no Docker socket mounted.
+`restrict` turns off port, agent and X11 forwarding and a terminal, among others. `from=` accepts the key only from the address the ledger connects from, and refuses every other, so a wrong address locks the ledger out. Write addresses, not host names, which go through reverse DNS. Which address sshd sees depends on the setup, so read it from the log rather than guessing:
+
+- **Get the address before the key is in place.** Let the ledger try once while its key isn't in `authorized_keys` yet. The attempt fails, and sshd logs its source address at the default log level, in a line such as `Connection closed by authenticating user ... <address> port ... [preauth]` (`sudo journalctl -u ssh`). Then install the line with that address.
+- **Rootless Docker.** The address varies with the network driver: with slirp4netns, a connection through its loopback gateway arrives as `127.0.0.1`; with pasta, or to the host's real address, it arrives as the host's address.
+- **Rootful Docker.** The address is the ledger container's on its bridge network, which can change when the container is recreated. Pin that network's subnet in the ledger's compose file and write it as a CIDR. A CIDR admits every container on that network, so it is a weaker pin, though each still needs the private key.
+
+`command=` runs the MCP server whatever the client asks for. The ledger holds no database login of its own: the MCP server uses this service's read login. The MCP server runs inside this service's scheduler container, which has no Docker socket mounted.
 
 The forced command runs through the account's non-interactive shell, which may not read a shell startup file. On [rootless Docker](#rootless-docker) it finds the daemon through the `rootless` context that `docker context use rootless` saved, not through a `DOCKER_HOST` set in a startup file.
 
@@ -1708,5 +1714,5 @@ The forced command names the Compose project `receipt-index` and the service `sc
 
 The shared account is safe only while both hold:
 
-- **No change gives a container control of the Docker daemon or the host.** That means no Docker socket mounted into a container, and nothing equivalent: no `privileged: true`, `pid: host` or `network_mode: host`, no `docker` group added alongside a mounted socket, and no bind mount of the daemon's runtime directory (on rootless Docker, under `$XDG_RUNTIME_DIR`) or its data root. Each of these either controls the daemon or reaches past the container into the host, and with it the other service's containers, volumes and loopback ports.
+- **No change gives a container control of the Docker daemon or the host.** That means no Docker socket mounted into a container, and nothing equivalent: no `privileged: true`, `pid: host`, `ipc: host`, `userns_mode: host` or `network_mode: host`; no added capabilities (`cap_add`), `devices:`, or disabled confinement such as `security_opt: [seccomp:unconfined]` or `apparmor:unconfined`; on rootful Docker, no `docker` group added alongside a mounted socket; no bind mount of the daemon's runtime directory (on rootless Docker, under `$XDG_RUNTIME_DIR`) or its data root; and no bind mount of any path outside the clone root that the account owns, `~/.ssh` and `~/.config/systemd/user` among them. A container that can write `~/.ssh` can rewrite the ledger's key line (11.5), and on rootless Docker `~/.config/systemd/user` holds the daemon's own unit. Each of these either controls the daemon or reaches past the container into what the account can reach, and with it the other service's containers, volumes, files, ports and networks. On rootless Docker that is everything the account can reach rather than root on the host, which is still both services.
 - **No change gives the extraction model tools.** Tools here means anything the model can call or run: tool or function calling, MCP servers, or code execution on the extraction agent ([ADR-0002](../engineering/adr/0002-llm-extraction-via-pydantic-ai.md)). The model reads untrusted email and documents. Without tools, all it can do is return the structured result the service validates.
