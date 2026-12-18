@@ -2903,38 +2903,59 @@ def _plural(count: int, word: str) -> str:
     help="Only statements whose current revision was extracted on or after "
     "this day (YYYY-MM-DD, UTC).",
 )
+@click.option(
+    "--limit",
+    type=click.IntRange(min=1, max=_INT64_MAX),
+    default=None,
+    help="Print at most N statements. Default: every one.",
+)
+@click.option(
+    "--offset",
+    type=click.IntRange(min=0, max=_INT64_MAX),
+    default=None,
+    help="Skip the first N statements. Default: 0.",
+)
 @_OUTPUT_OPTION
 @click.pass_context
 def statements_list(
     ctx: click.Context,
     statuses: tuple[str, ...],
     since: datetime | None,
+    limit: int | None,
+    offset: int | None,
     output_format: str,
 ) -> None:
     """List statements at their current revision, in feed order.
 
     Read-only. Prints no free text: IDs, revisions, dates, statuses and
     types only. JSON entries are the read contract's change-feed entries.
+    With --limit or --offset it prints one page, placed among all matches.
     """
     from receipt_index.statement_contract import (
         STATEMENT_CONTRACT_VERSION,
         change_out,
     )
-    from receipt_index.statement_repository import list_statements
+    from receipt_index.statement_repository import (
+        count_statements,
+        list_statements,
+    )
 
     config = _load_config_or_exit(ctx)
     _configure_logging(config)
+    paged = limit is not None or offset is not None
+    filters: dict[str, Any] = {
+        "statuses": statuses,
+        "since": None if since is None else since.replace(tzinfo=UTC),
+    }
+    # One READ ONLY, repeatable-read snapshot: the page and its total agree.
     with _statement_snapshot(config.database.url) as conn:
-        listed = list_statements(
-            conn,
-            statuses=statuses,
-            since=None if since is None else since.replace(tzinfo=UTC),
-        )
+        listed = list_statements(conn, **filters, limit=limit, offset=offset or 0)
+        total = count_statements(conn, **filters) if paged else len(listed)
 
     if output_format == "json":
         items = [change_out(s.change) for s in listed]
         envelope = page_envelope(
-            "statements", items, total=len(items), limit=None, offset=0
+            "statements", items, total=total, limit=limit, offset=offset or 0
         )
         click.echo(
             json.dumps(
@@ -2943,7 +2964,10 @@ def statements_list(
         )
         return
     if not listed:
-        click.echo("No statements.")
+        if paged and total:
+            click.echo(f"No statements on this page ({total} in all).")
+        else:
+            click.echo("No statements.")
         return
     click.echo(
         f"{'ID':<36}  {'REVISION':>16}  {'EXTRACTED':<10}  {'STATUS':<10}  "
@@ -2956,7 +2980,14 @@ def statements_list(
             f"{s.change.status:<10}  {s.change.document_type:<20}  "
             f"{s.hold_reason or ''}".rstrip()
         )
-    click.echo(_plural(len(listed), "statement"))
+    if paged:
+        start = (offset or 0) + 1
+        click.echo(
+            f"{_plural(len(listed), 'statement')} shown "
+            f"({start}-{start + len(listed) - 1} of {total})"
+        )
+    else:
+        click.echo(_plural(len(listed), "statement"))
 
 
 def _withhold(statement_id: str, revision: int, failed: list[str]) -> NoReturn:
@@ -3257,14 +3288,22 @@ def _run_summary(rev: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, A
 
 
 def _read_summary(
-    config: AppConfig, uid: UUID, revision: int | None = None
+    config: AppConfig, uid: UUID, revision: int | None = None, *, exits: bool = True
 ) -> tuple[dict[str, Any], str]:
     """A revision's summary (the current one by default) and the statement's
-    hash, or exit 1."""
-    from receipt_index.statement_repository import get_accounts
+    hash, or exit 1. With ``exits`` false, a missing revision raises
+    LookupError instead, for a caller with more to say."""
+    from receipt_index.statement_repository import get_accounts, get_revision
 
     with _statement_snapshot(config.database.url) as conn:
-        rev = _read_revision(conn, uid, revision)
+        if exits:
+            rev = _read_revision(conn, uid, revision)
+        else:
+            found = get_revision(conn, uid, revision)
+            if found is None:
+                msg = "no such revision"
+                raise LookupError(msg)
+            rev = found
         rows = get_accounts(conn, rev["revision_id"])
     return _run_summary(rev, rows), bytes(rev["source_sha256"]).hex()
 
@@ -3319,6 +3358,8 @@ def statements_rerun(
     """
     from receipt_index.statement_extraction import StatementCallError
     from receipt_index.statements import (
+        RerunOutcome,
+        StatementCommitUnknownError,
         StatementItemError,
         StatementRerunError,
         rerun_statement,
@@ -3374,37 +3415,58 @@ def statements_rerun(
 
     from receipt_index.db import get_connection
 
+    written: RerunOutcome | None = None
     try:
         agents = _rerun_agents(config)
         with get_connection(config.database.url) as conn:
-            outcome = rerun_statement(
+            written = rerun_statement(
                 conn,
                 open_store(config.store),
                 uid,
                 agents=agents,
                 llm_model=config.llm.model,
             )
-    except StatementRerunError as exc:
-        _fail(f"Error: {exc}")
-    except (StatementItemError, StatementCallError) as exc:
-        # Both carry no statement text: a fixed message, or a kind and class.
-        _fail(f"Error: the rerun failed: {exc}; nothing was written.")
-    except psycopg.Error as exc:
-        # By class only: a constraint's detail can quote a row's values.
-        _fail(
-            f"Error: the database refused the rerun ({type(exc).__name__}); "
-            "nothing was written."
-        )
     except Exception as exc:
+        if written is not None:
+            # rerun_statement returned, so its write is committed: what
+            # failed came after it, closing the connection, say.
+            _fail(
+                f"Error: revision {written.revision} was written and made "
+                f"current, but the rerun failed after that "
+                f"({type(exc).__name__}). Read it with "
+                f"`statements show {uid} --revision {written.revision}`."
+            )
+        if isinstance(exc, StatementCommitUnknownError):
+            _fail(
+                "Error: the connection failed while the rerun was committing "
+                f"({exc}), so whether a new revision was written is unknown. "
+                f"Check with `statements show {uid}`."
+            )
+        if isinstance(exc, StatementRerunError):
+            _fail(f"Error: {exc}")
+        if isinstance(exc, StatementItemError | StatementCallError):
+            # Both carry no statement text: a fixed message, or a kind and
+            # class.
+            _fail(f"Error: the rerun failed: {exc}; nothing was written.")
+        if isinstance(exc, psycopg.Error):
+            # By class only: a constraint's detail can quote a row's values.
+            _fail(
+                f"Error: the database refused the rerun ({type(exc).__name__}); "
+                "nothing was written."
+            )
         # Anything else, by class only: its message could quote the input.
         _fail(f"Error: the rerun failed ({type(exc).__name__}); nothing was written.")
+    outcome = written
     # Report the revisions this run read and wrote, not whatever is current
     # now: another write can land between the commit and these reads.
     try:
-        current, _ = _read_summary(config, uid, outcome.revision)
+        current, _ = _read_summary(config, uid, outcome.revision, exits=False)
         if outcome.previous_revision != previous["revision"]:
-            previous, _ = _read_summary(config, uid, outcome.previous_revision)
-    except psycopg.Error as exc:
+            previous, _ = _read_summary(
+                config, uid, outcome.previous_revision, exits=False
+            )
+    except Exception as exc:
+        # Any error, by class only: the write is committed whatever failed.
         _fail(
             f"Error: revision {outcome.revision} was written and made current, "
             f"but reading it back failed ({type(exc).__name__}). Read it with "
@@ -3534,11 +3596,17 @@ def statements_republish(
                     republish_each(conn, [p["statement_id"] for p in positions])
                 )
         except RepublishStoppedError as exc:
+            why = (
+                f"statement {exc.statement_id} no longer exists"
+                if exc.error_class is None
+                # By class only: a constraint's detail can quote a row's values.
+                else f"the database refused statement {exc.statement_id} "
+                f"({exc.error_class})"
+            )
             _fail(
-                f"Error: statement {exc.statement_id} no longer exists; "
-                f"{len(exc.republished)} of {len(positions)} statements were "
-                "republished before it, and stay republished. Run the command "
-                "again to finish."
+                f"Error: {why}; {len(exc.republished)} of {len(positions)} "
+                "statements were republished before it, and stay republished. "
+                "Run the command again to finish."
             )
         except psycopg.Error as exc:
             # By class only: a constraint's detail can quote a row's values.

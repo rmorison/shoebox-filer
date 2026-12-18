@@ -194,6 +194,36 @@ def test_list_prints_no_planted_number(
     _assert_no_planted(as_json.output)
 
 
+def test_list_pages_join_to_the_whole_list(
+    pg_conn: Conn, evidence: LocalEvidenceStore, run: Run
+) -> None:
+    for page in ("Synthetic page one", "Synthetic page two", "Synthetic page three"):
+        _plain(pg_conn, evidence, page)
+
+    def listed(*args: str) -> dict[str, Any]:
+        result = run("statements", "list", "--output", "json", *args)
+        assert result.exit_code == 0, result.output
+        data: dict[str, Any] = json.loads(result.stdout)
+        return data
+
+    whole = listed()
+    first = listed("--limit", "2")
+    second = listed("--limit", "2", "--offset", "2")
+    assert whole["total"] == 3
+    assert (first["total"], first["limit"], first["next_offset"]) == (3, 2, 2)
+    assert (second["total"], second["offset"], second["next_offset"]) == (3, 2, None)
+    assert first["statements"] + second["statements"] == whole["statements"]
+    # The total counts the filtered statements, not every statement.
+    status = whole["statements"][0]["status"]
+    filtered = listed("--status", status, "--limit", "1")
+    assert filtered["total"] == sum(s["status"] == status for s in whole["statements"])
+    assert len(filtered["statements"]) == 1
+
+    text = run("statements", "list", "--limit", "2", "--offset", "2")
+    assert text.exit_code == 0, text.output
+    assert text.stdout.splitlines()[-1] == "1 statement shown (3-3 of 3)"
+
+
 def test_show_prints_the_planted_fields_within_the_bound(
     pg_conn: Conn, evidence: LocalEvidenceStore, run: Run, log: Path
 ) -> None:

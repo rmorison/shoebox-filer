@@ -53,17 +53,19 @@ A refused call is an error result whose message starts with a stable code, then 
 
 | Code | When |
 |---|---|
-| `invalid_cursor` | A cursor that doesn't parse, or whose prefix isn't one this server issues (anything but `s1:` today). The message never repeats the cursor. |
+| `invalid_cursor` | A cursor that doesn't parse, or whose prefix isn't one this server issues (anything but `s1:` today). That includes text that reads as JSON `null`, a list or an object, such as `"null"` or `"[]"`: it is refused, never read as an omitted cursor. The message never repeats the cursor. |
 | `invalid_id` | A `statement_id` that isn't a UUID. The message never repeats it. |
 | `not_found` | No such statement, no such revision of it, or no such account ordinal in that revision. |
-| `invalid_argument` | `limit` or `offset` out of range. |
+| `invalid_argument` | An argument out of range: `limit`, `offset`, or a `revision` or `account_ordinal` outside the 64-bit integer range. Or an argument of the wrong type, or a required one missing, for any tool's arguments: `cursor`, `limit`, `statement_id`, `revision`, `account_ordinal` or `offset`. An integer argument must be a JSON number, never a string, a boolean or a float. The message names the argument, or `arguments` when none can be named, and never repeats its value. |
 | `withheld` | A stored field of the revision failed the read check (see [Withheld](#withheld)). |
+
+A wrong type or a missing argument is refused before any read. Earlier builds left that refusal to the server's MCP library, whose text carried no code. Giving it `invalid_argument` is additive, so `contract_version` stays 1.
 
 A well-formed cursor ahead of everything the server has issued (possible after a restore) isn't an error: it returns no changes, and `next_cursor` is the request's cursor.
 
 ### Withheld
 
-Text is masked before it is stored. Before a tool returns a revision's data, it checks what it is about to return once more. `get_statement` checks each account's `institution`, every totals `section` (text; never null in a section total) and every totals amount, credits and debits (a plain decimal string, an optional minus and ASCII digits with at most two places, under 10^12; never null in a section total). Each total must be an object holding all its keys, in a list. `get_statement_lines` checks the page's `description` and `section` values. Each text field is held to the mask's own rule (see [the read check](#masking)). If any field fails, the call is refused with `withheld`, and nothing of that revision is returned by that call. Nothing is re-masked or repaired at read, since the digest covers the stored values.
+Text is masked before it is stored. Before a tool returns a revision's data, it checks what it is about to return once more. `get_statement` checks each account's `institution`, every totals `section` (text; never null in a section total) and every totals amount, credits and debits (a plain decimal string, an optional minus and ASCII digits with at most two places, under 10^12; never null in a section total, while a column total's `credits` or `debits` may be null). Each total must be an object holding all its keys, in a list. `get_statement_lines` checks the page's `description` and `section` values. Each text field is held to the mask's own rule (see [the read check](#masking)). If any field fails, the call is refused with `withheld`, and nothing of that revision is returned by that call. Nothing is re-masked or repaired at read, since the digest covers the stored values.
 
 - **The client's safe default:** treat the whole revision as held for review. A refusal on any page of `get_statement_lines` holds the revision, so discard the pages already read from it. Never read the refusal as an empty statement or account, and never as a fault to retry in a tight loop.
 - A refusal is recorded in the server's access log by statement ID, revision, account ordinal and field name, never the text. `receipt-index statements show` makes the same check before printing and records its refusals in the same log. `receipt-index status` shows how many reads were withheld and when the latest was.
@@ -130,7 +132,7 @@ Text is masked before it is stored. Before a tool returns a revision's data, it 
 | `held_by_statement` | True when the statement's hold reason holds this account; then `status` is `held` even if its own gates passed |
 | `beginning_balance`, `ending_balance` | As printed, on the statement-balance basis; null when not printed |
 | `section_totals` | `[{section, amount}]`: each printed section total as an unsigned magnitude, in printed order; neither `section` nor `amount` is ever null here |
-| `column_totals` | `[{section, credits, debits}]`: a table's printed column totals as unsigned magnitudes; `section` null for a table covering the whole account. Credits are the lines that raise a deposit balance or lower a card or loan balance |
+| `column_totals` | `[{section, credits, debits}]`: a table's printed column totals as unsigned magnitudes; `section` null for a table covering the whole account. `credits` and `debits` are each null when the table doesn't print that column. Credits are the lines that raise a deposit balance or lower a card or loan balance |
 | `line_order` | `oldest_first` or `newest_first`, as printed |
 | `line_count` | Lines this account carries (0 for held and loan accounts) |
 | `date_grace_days` | Days before `period_start` a posted date may fall and still pass: 7 for a card, 0 otherwise |
@@ -142,9 +144,9 @@ Text is masked before it is stored. Before a tool returns a revision's data, it 
 
 **Failure classes**, for an account its own gates held, in the order they are tested (an account carries the first that applies):
 
+- `too_many_lines`: the extraction hit its output cap and was cut off;
 - `empty_account`: a deposit or card account with no lines that isn't dormant (beginning and ending balances printed and equal), or a loan account with no printed figure at all;
 - `no_beginning_balance`, `no_ending_balance`;
-- `too_many_lines`: the extraction hit its output cap and was cut off;
 - `undated`: printed dates carry no year and no period places them, or a yearless date fits more than one year of a period a year or longer;
 - `does_not_foot`, with the difference;
 - `date_out_of_period`;

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
+from receipt_index import statement_gates
 from receipt_index.statement_gates import (
     ColumnTotalFigure,
     GatedAccount,
@@ -98,3 +100,47 @@ def test_the_documented_serialisation_is_the_gates_one() -> None:
     ).encode("utf-8")
 
     assert documented == canonical_json(_account(form))
+
+
+def _table_row(text: str, first_cell: str) -> str:
+    """The contract table row whose first cell is ``first_cell``."""
+    found = re.search(rf"^\| {re.escape(first_cell)} \|.*$", text, re.MULTILINE)
+    assert found, f"no {first_cell} row in the contract"
+    return found.group(0)
+
+
+def test_invalid_argument_names_every_argument_it_can_carry() -> None:
+    row = _table_row(_DOC.read_text(), "`invalid_argument`")
+    for name in (
+        "limit",
+        "offset",
+        "revision",
+        "account_ordinal",
+        "cursor",
+        "statement_id",
+        "arguments",
+    ):
+        assert f"`{name}`" in row, name
+
+
+def test_a_column_totals_side_may_be_null() -> None:
+    row = _table_row(_DOC.read_text(), "`column_totals`")
+    assert "`credits` and `debits` are each null" in row
+
+
+def test_the_failure_classes_are_listed_in_the_order_the_gates_test_them() -> None:
+    # _gate_account tests the output cap before anything is read, then
+    # _balance_failure returns the first gate a deposit or card account fails.
+    gated = inspect.getsource(statement_gates._gate_account).splitlines()
+    branches = [
+        line.strip() for line in gated if line.strip().startswith(("if ", "elif "))
+    ]
+    assert branches[:2] == ["if run.capped:", "elif run.output is None:"]
+    balance = inspect.getsource(statement_gates._balance_failure)
+    tested = ["too_many_lines", *re.findall(r'return "([a-z_]+)"', balance)]
+    text = _DOC.read_text(encoding="utf-8")
+    found = re.search(r"\*\*Failure classes\*\*[^\n]*\n\n((?:- [^\n]*\n)+)", text)
+    assert found, "no Failure classes list in the contract"
+    listed = re.findall(r"`([a-z_]+)`", found.group(1))
+    assert listed == tested
+    assert sorted(listed) == sorted(get_args(statement_gates.FailureClass))

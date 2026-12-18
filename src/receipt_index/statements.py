@@ -28,6 +28,7 @@ carries none, and every other error is recorded by its type (see
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import sys
@@ -1052,7 +1053,28 @@ def process_statement(
 
 
 class StatementRerunError(Exception):
-    """A rerun refused before any model call: nothing was written."""
+    """A rerun refused, nothing written: before any model call, or when its
+    new revision can't be read back before the commit."""
+
+
+class StatementCommitUnknownError(Exception):
+    """The rerun's commit failed in a way that leaves its outcome unknown
+    (no reply, or the server ended the session): its new revision may or may
+    not have been written. Carries the error's class only."""
+
+
+def _commit_may_have_landed(
+    conn: psycopg.Connection[dict[str, Any]], exc: psycopg.Error
+) -> bool:
+    """Whether a failed COMMIT may still have been written.
+
+    A refusal leaves the connection open with an SQLSTATE (a deferred
+    constraint, a serialization failure), and the server has rolled back.
+    No SQLSTATE means no reply came; class 08 (connection) or 57P (the server
+    ended the session) can follow a commit record already made durable.
+    """
+    state = exc.sqlstate
+    return conn.closed or state is None or state.startswith(("08", "57P"))
 
 
 @dataclass(frozen=True)
@@ -1085,11 +1107,14 @@ def rerun_statement(
     The new revision is current whatever its status.
 
     Raises :class:`StatementRerunError` (no statement, no stored original,
-    an original the store can't open or read, or stored bytes that don't
-    match the statement's hash),
+    an original the store can't open or read, stored bytes that don't
+    match the statement's hash, or a new revision that can't be read back),
     :class:`StatementItemError` (a read or the gates failed) or
     :class:`~receipt_index.statement_extraction.StatementCallError` (a model
-    call failed). Any of them writes nothing.
+    call failed). Any of them writes nothing. A database refusal is raised
+    as is, and writes nothing either. If the commit fails with no reply, or the
+    server ends the session, it raises :class:`StatementCommitUnknownError`:
+    the new revision may or may not have been written.
     """
     current = get_revision(conn, statement_id)
     location = original_location(conn, statement_id)
@@ -1145,11 +1170,22 @@ def rerun_statement(
             "SELECT revision FROM receipt.statement_revisions WHERE id = %s",
             (revision_id,),
         ).fetchone()
-        conn.commit()
+        if row is None:
+            # Checked before the commit, so a failure here writes nothing:
+            # nothing after the commit can fail the rerun but the report.
+            msg = "the new revision can't be read back; nothing was written"
+            raise StatementRerunError(msg)
+        try:
+            conn.commit()
+        except psycopg.Error as exc:
+            if not _commit_may_have_landed(conn, exc):
+                raise  # The server refused the commit: nothing was written.
+            raise StatementCommitUnknownError(type(exc).__name__) from exc
     except BaseException:
-        conn.rollback()
+        # A rollback on a dead connection fails too; the first error stands.
+        with contextlib.suppress(psycopg.Error):
+            conn.rollback()
         raise
-    assert row is not None
     logger.info(
         "Statement %s rerun: revision %s, %s, %s",
         statement_id,

@@ -25,9 +25,11 @@ the commit, since every other statement writer waits on the feed lock.
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
+import psycopg
 from psycopg.types.json import Jsonb
 
 if TYPE_CHECKING:
@@ -35,8 +37,6 @@ if TYPE_CHECKING:
     from datetime import date, datetime
     from decimal import Decimal
     from uuid import UUID
-
-    import psycopg
 
 StatementStatus = Literal["complete", "incomplete", "held", "rejected"]
 Origin = Literal["ingest", "rerun"]
@@ -373,13 +373,26 @@ def republish(conn: psycopg.Connection[dict[str, Any]], statement_id: UUID) -> i
 
 
 class RepublishStoppedError(LookupError):
-    """A statement to republish no longer exists; the ones before it are done."""
+    """A republish stopped at one statement; the ones before it are done.
 
-    def __init__(self, statement_id: UUID, republished: list[int]) -> None:
-        super().__init__(f"No statement {statement_id}")
+    Either the statement no longer exists (``error_class`` None), or the
+    database refused it, and ``error_class`` names the error's class (never
+    its text, which can quote a row's values).
+    """
+
+    def __init__(
+        self,
+        statement_id: UUID,
+        republished: list[int],
+        *,
+        error_class: str | None = None,
+    ) -> None:
+        reason = "No statement" if error_class is None else error_class
+        super().__init__(f"{reason}: {statement_id}")
         self.statement_id = statement_id
         # The new change_seq of each statement committed before it, in order.
         self.republished = republished
+        self.error_class = error_class
 
 
 def republish_each(
@@ -390,19 +403,28 @@ def republish_each(
     One transaction per statement holds the feed lock for one statement at
     a time, so the worker isn't blocked for the whole run, and an
     interrupted run is safe to repeat. Returns each one's new change_seq,
-    in order. A statement that doesn't exist rolls back its own transaction
-    and raises :class:`RepublishStoppedError`, which carries the ones
-    committed before it.
+    in order. A statement that doesn't exist, or that the database refuses
+    (at its republish or at its commit), rolls back its own transaction and
+    raises :class:`RepublishStoppedError`, which carries the ones committed
+    before it.
     """
     conn.commit()
     new_seqs: list[int] = []
     for statement_id in statement_ids:
         try:
             new_seq = republish(conn, statement_id)
+            conn.commit()
         except LookupError:
             conn.rollback()
             raise RepublishStoppedError(statement_id, new_seqs) from None
-        conn.commit()
+        except psycopg.Error as exc:
+            # A rollback on a broken connection fails too; the first error
+            # is the one to report.
+            with contextlib.suppress(psycopg.Error):
+                conn.rollback()
+            raise RepublishStoppedError(
+                statement_id, new_seqs, error_class=type(exc).__name__
+            ) from exc
         new_seqs.append(new_seq)
     return new_seqs
 
@@ -416,7 +438,10 @@ def all_statement_ids(conn: psycopg.Connection[dict[str, Any]]) -> list[UUID]:
 def republish_all(conn: psycopg.Connection[dict[str, Any]]) -> int:
     """Republish every statement, committing after each one.
 
-    See :func:`republish_each`. Returns how many were republished.
+    See :func:`republish_each`. Returns how many were republished. A
+    database error, like a missing statement, arrives as
+    :class:`RepublishStoppedError` (a ``LookupError``); its ``error_class``
+    is set only for the database error.
     """
     return len(republish_each(conn, all_statement_ids(conn)))
 
@@ -558,29 +583,59 @@ class StatementListing:
     hold_reason: str | None
 
 
+# The statements `list_statements` reads and `count_statements` counts.
+_LISTED: Final = """        FROM receipt.statements s
+        JOIN receipt.statement_revisions r ON r.id = s.current_revision_id
+        WHERE (cardinality(%(statuses)s::text[]) = 0
+               OR s.status = ANY(%(statuses)s::text[]))
+          AND (%(since)s::timestamptz IS NULL OR r.created_at >= %(since)s)
+"""
+
+
+def count_statements(
+    conn: psycopg.Connection[dict[str, Any]],
+    *,
+    statuses: Sequence[str] = (),
+    since: datetime | None = None,
+) -> int:
+    """How many statements :func:`list_statements` lists, unpaged."""
+    row = conn.execute(
+        "        SELECT count(*) AS n\n" + _LISTED,
+        {"statuses": list(statuses), "since": since},
+    ).fetchone()
+    return int(row["n"]) if row is not None else 0
+
+
 def list_statements(
     conn: psycopg.Connection[dict[str, Any]],
     *,
     statuses: Sequence[str] = (),
     since: datetime | None = None,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[StatementListing]:
     """Statements at their current revision, in feed order.
 
     ``statuses`` keeps only those statuses (none: all); ``since`` keeps
-    current revisions extracted at or after it.
+    current revisions extracted at or after it. ``limit`` and ``offset``
+    take one page of them (no limit: to the end); :func:`count_statements`
+    counts them all.
     """
     rows = conn.execute(
         """        SELECT s.id AS statement_id, r.revision, s.status, s.document_type,
                s.source_sha256, s.change_seq, r.created_at AS extracted_at,
                r.hold_reason
-        FROM receipt.statements s
-        JOIN receipt.statement_revisions r ON r.id = s.current_revision_id
-        WHERE (cardinality(%(statuses)s::text[]) = 0
-               OR s.status = ANY(%(statuses)s::text[]))
-          AND (%(since)s::timestamptz IS NULL OR r.created_at >= %(since)s)
-        ORDER BY s.change_seq
+        """
+        + _LISTED
+        + """        ORDER BY s.change_seq
+        LIMIT %(limit)s OFFSET %(offset)s
         """,
-        {"statuses": list(statuses), "since": since},
+        {
+            "statuses": list(statuses),
+            "since": since,
+            "limit": limit,
+            "offset": offset,
+        },
     ).fetchall()
     return [
         StatementListing(
