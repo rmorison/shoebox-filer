@@ -144,9 +144,9 @@ Text is masked before it is stored. Before a tool returns a revision's data, it 
 
 **Failure classes**, for an account its own gates held, in the order they are tested (an account carries the first that applies):
 
+- `too_many_lines`: the extraction hit its output cap and was cut off;
 - `empty_account`: a deposit or card account with no lines that isn't dormant (beginning and ending balances printed and equal), or a loan account with no printed figure at all;
 - `no_beginning_balance`, `no_ending_balance`;
-- `too_many_lines`: the extraction hit its output cap and was cut off;
 - `undated`: printed dates carry no year and no period places them, or a yearless date fits more than one year of a period a year or longer;
 - `does_not_foot`, with the difference;
 - `date_out_of_period`;

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from datetime import date
 from pathlib import Path
 from typing import Any
 
+from receipt_index import statement_gates
 from receipt_index.statement_gates import (
     ColumnTotalFigure,
     GatedAccount,
@@ -124,3 +126,17 @@ def test_invalid_argument_names_every_argument_it_can_carry() -> None:
 def test_a_column_totals_side_may_be_null() -> None:
     row = _table_row(_DOC.read_text(), "`column_totals`")
     assert "`credits` and `debits` are each null" in row
+
+
+def test_the_failure_classes_are_listed_in_the_order_the_gates_test_them() -> None:
+    # _gate_account tests the output cap before anything is read, then
+    # _balance_failure returns the first gate a deposit or card account fails.
+    gated = inspect.getsource(statement_gates._gate_account)
+    assert gated.index("run.capped") < gated.index("run.output is None")
+    balance = inspect.getsource(statement_gates._balance_failure)
+    tested = ["too_many_lines", *re.findall(r'return "([a-z_]+)"', balance)]
+    text = _DOC.read_text(encoding="utf-8")
+    found = re.search(r"\*\*Failure classes\*\*[^\n]*\n\n((?:- [^\n]*\n)+)", text)
+    assert found, "no Failure classes list in the contract"
+    listed = re.findall(r"`([a-z_]+)`", found.group(1))
+    assert listed == tested
