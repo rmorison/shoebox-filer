@@ -2,7 +2,7 @@
 title: "Receipt read contract"
 type: design
 status: active
-date: 2026-12-18
+date: 2026-12-17
 contract_version: 1
 ---
 

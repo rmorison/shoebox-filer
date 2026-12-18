@@ -21,9 +21,11 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 import anyio
+import pydantic_core
 import pytest
 from mcp import Client
 
+from receipt_index.mcp_server import ReceiptOut, SearchResult
 from receipt_index.receipt_contract import (
     ERROR_CODES,
     RECEIPT_CONTRACT_VERSION,
@@ -132,6 +134,15 @@ class TestDocument:
         codes = tuple(_name(row[0]) for row in _table("errors"))
         assert codes == ERROR_CODES
 
+    def test_its_error_codes_name_the_tools_that_refuse_with_them(self) -> None:
+        # Each is exercised against that tool in TestRefusals.
+        tools = {_name(row[0]): _name(row[1]) for row in _table("errors")}
+        assert tools == {
+            "not_found": "get_receipt",
+            "invalid_id": "get_receipt",
+            "invalid_argument": "search_receipts",
+        }
+
     def test_its_field_types_are_the_advertised_ones(
         self, schemas: dict[str, dict[str, Any]]
     ) -> None:
@@ -178,6 +189,25 @@ class TestAdvertisedSchema:
         props = schemas["search_receipts"]["properties"]
         assert _bare(props[field]) == _ENVELOPE_SCHEMAS[field]
         assert field in schemas["search_receipts"]["required"]
+
+    @pytest.mark.parametrize("tool", ["get_receipt", "search_receipts"])
+    def test_the_version_is_named_in_its_description(
+        self, schemas: dict[str, dict[str, Any]], tool: str
+    ) -> None:
+        described = schemas[tool]["properties"]["contract_version"]["description"]
+        assert f"version ({RECEIPT_CONTRACT_VERSION})" in described
+
+    def test_get_receipt_adds_only_the_version_to_its_old_schema(
+        self, schemas: dict[str, dict[str, Any]]
+    ) -> None:
+        # Before the contract get_receipt advertised ReceiptOut's schema,
+        # title and description included.
+        schema = dict(schemas["get_receipt"])
+        props = dict(schema["properties"])
+        del props["contract_version"]
+        schema["properties"] = props
+        schema["required"] = [f for f in schema["required"] if f != "contract_version"]
+        assert schema == ReceiptOut.model_json_schema()
 
     def test_get_receipt_requires_the_version(
         self, schemas: dict[str, dict[str, Any]]
@@ -265,7 +295,76 @@ class TestResults:
         assert structured["contract_version"] == RECEIPT_CONTRACT_VERSION
 
 
+class TestBuiltAsTheSdkBuildsIt:
+    """The result is what the SDK made from the bare model, plus the version.
+
+    Independent of the golden: the bare model is rebuilt from the result,
+    serialised as the SDK serialises a returned model, and compared byte for
+    byte with the text once the version's line is taken out.
+    """
+
+    @pytest.mark.usefixtures("db")
+    @pytest.mark.parametrize(
+        ("tool", "args", "model", "line"),
+        [
+            (
+                "get_receipt",
+                {"receipt_id": "019572a0-0000-7000-8000-000000000001"},
+                ReceiptOut,
+                ',\n  "contract_version": 1',
+            ),
+            ("search_receipts", {}, SearchResult, '\n  "contract_version": 1,'),
+        ],
+    )
+    def test_text_and_structure(
+        self,
+        store: tuple[Path, Path],
+        tool: str,
+        args: dict[str, Any],
+        model: type[ReceiptOut | SearchResult],
+        line: str,
+    ) -> None:
+        result = _call(_server(*store), tool, args)
+        assert isinstance(result.structured_content, dict)
+        structured = dict(result.structured_content)
+        assert structured.pop("contract_version") == RECEIPT_CONTRACT_VERSION
+        if model is SearchResult:
+            # Built without its version, as the page was before the contract.
+            fields = dict(structured)
+            bare_text = pydantic_core.to_json(
+                {
+                    "receipts": [
+                        ReceiptOut.model_validate(r) for r in fields.pop("receipts")
+                    ]
+                }
+                | fields,
+                fallback=str,
+                indent=2,
+            ).decode()
+        else:
+            bare_text = pydantic_core.to_json(
+                ReceiptOut.model_validate(structured), fallback=str, indent=2
+            ).decode()
+        assert _text(result).count(line) == 1
+        assert _text(result).replace(line, "") == bare_text
+        assert json.loads(bare_text) == structured
+
+
 class TestRefusals:
+    def test_a_refusal_is_logged(
+        self,
+        db: MagicMock,
+        store: tuple[Path, Path],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        db.return_value = None
+        with caplog.at_level("INFO", logger="receipt_index.mcp_server"):
+            _call(_server(*store), "get_receipt", {"receipt_id": _MISSING_ID})
+        assert (
+            f"Tool 'get_receipt' refused: 'not_found: Receipt not found: {_MISSING_ID}'"
+            in caplog.text
+        )
+
     def test_not_found_starts_with_its_code_and_keeps_the_old_text(
         self, db: MagicMock, store: tuple[Path, Path]
     ) -> None:

@@ -52,7 +52,7 @@ from mcp_types import (
     TextContent,
     ToolAnnotations,
 )
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from receipt_index import access_log as _access_log
 from receipt_index import repository, statement_repository
@@ -332,26 +332,26 @@ class ReceiptOut(BaseModel):
     file: FileRef
 
 
-class ReceiptResult(ReceiptOut):
-    """``get_receipt``'s result: the receipt, and the contract's version."""
+_CONTRACT_VERSION_DESCRIPTION: Final = (
+    f"The receipt read contract's version ({RECEIPT_CONTRACT_VERSION}). The "
+    "statement tools' contract_version is versioned separately."
+)
 
-    contract_version: int = Field(
-        description=(
-            "The receipt read contract's version (1). The statement tools' "
-            "contract_version is versioned separately."
-        )
-    )
+
+class ReceiptResult(ReceiptOut):
+    """A receipt's metadata, as ``receipt-index show --output json`` gives it."""
+
+    # get_receipt's output schema keeps the title and description it had
+    # when it was ReceiptOut's: only the field below is added.
+    model_config = ConfigDict(title="ReceiptOut")
+
+    contract_version: int = Field(description=_CONTRACT_VERSION_DESCRIPTION)
 
 
 class SearchResult(BaseModel):
     """One page of search results."""
 
-    contract_version: int = Field(
-        description=(
-            "The receipt read contract's version (1). The statement tools' "
-            "contract_version is versioned separately."
-        )
-    )
+    contract_version: int = Field(description=_CONTRACT_VERSION_DESCRIPTION)
     receipts: list[ReceiptOut]
     total: int = Field(description="Number of receipts matching the filters.")
     limit: int
@@ -645,6 +645,8 @@ def _receipt_refuses(
         try:
             return tool(*args, **kwargs)
         except ReceiptContractError as exc:
+            # The SDK logs a raised refusal; a returned one is logged here.
+            logger.info("Tool %r refused: %r", tool.__name__, str(exc))
             return CallToolResult(
                 content=[TextContent(type="text", text=str(exc))], is_error=True
             )
