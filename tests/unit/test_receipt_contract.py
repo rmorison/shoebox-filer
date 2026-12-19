@@ -418,6 +418,26 @@ class TestRefusals:
         )
 
     @pytest.mark.usefixtures("db")
+    @pytest.mark.parametrize(
+        ("value", "shown"),
+        [
+            ("NaN" + "1" * 100, "NaN" + "1" * 61 + "... (103 chars)"),
+            ("Infinity" + " " * 100, "Infinity" + " " * 56 + "... (108 chars)"),
+        ],
+        ids=["nan-payload", "padded-infinity"],
+    )
+    def test_an_oversized_non_finite_amount_is_cut_in_the_message(
+        self, store: tuple[Path, Path], value: str, shown: str
+    ) -> None:
+        # Decimal() reads both, so the refusal is the non-finite one.
+        assert not Decimal(value).is_finite()
+        result = _call(_server(*store), "search_receipts", {"amount": value})
+        assert result.is_error is True
+        assert _text(result) == (
+            f"invalid_argument: Invalid decimal value for amount: {shown}"
+        )
+
+    @pytest.mark.usefixtures("db")
     def test_a_schema_refusal_has_no_code(self, store: tuple[Path, Path]) -> None:
         # Refused by the MCP layer before the tool runs: documented as such.
         result = _call(_server(*store), "search_receipts", {"limit": 0})
