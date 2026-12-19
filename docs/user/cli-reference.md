@@ -41,7 +41,7 @@ The search amount filters and the `Amount` column in text output use the effecti
 
 Receipts ingested before the paid amount was added have `paid_amount: null`, so their effective amount is their `amount`. Their `amount` may be the payment rather than the total, because the earlier extraction prompt asked for "the total amount charged". When these receipts are re-extracted ([`reextract`](#reextract)), `paid_amount` is filled in and `amount` can be corrected to the total, so an `amount` already read from an old receipt can change.
 
-**Field confidence.** `field_confidence` holds the extractor's own confidence, from 0 to 1, for each of `vendor`, `amount`, `paid_amount` and `date`; it is below 0.5 when a figure was inferred rather than printed. It is the model's estimate, not a measured probability: use it to choose which receipts to check first, not as a pass mark. It is empty (`{}`) for receipts ingested before it was recorded. Receipts extracted since the order number and payment were added also carry `order_number` and `payment` entries when those fields are known. An entry is removed when a person edits its field by hand, since it described the extracted value.
+**Field confidence.** `field_confidence` holds the extractor's own confidence, from 0 to 1, for each of `vendor`, `amount`, `paid_amount` and `date`; it is below 0.5 when a figure was inferred rather than printed. It is the model's estimate, not a measured probability: use it to choose which receipts to check first, not as a pass mark. It is empty (`{}`) for receipts ingested before it was recorded. Receipts extracted since the order number and payment were added also carry `order_number` and `payment` entries when those fields are known, and later ones a `kind` entry and, when a list of line items is stored, a `line_items` entry. An entry is removed when a person edits its field by hand, since it described the extracted value.
 
 ### Kinds and totals
 
@@ -750,7 +750,7 @@ In both modes:
 - a field's confidence entry changes with the field. One `payment` entry covers the three payment columns: it is written when they all hold the extracted values afterwards, and removed (and kept with the run) when a run changes some of them but leaves another that no longer matches, so it never describes values the receipt doesn't hold;
 - a `null` result never clears a value;
 - a receipt's line items are replaced as a whole list, never one by one. An empty list never replaces a stored one, and a list the run couldn't read in full never replaces a complete one;
-- every change is printed as old and new, and kept with the run in the receipt's history (`receipt.extractions`: the full output, the fields applied and the values they replaced), so any run can be undone by hand.
+- every change is printed as old and new (for line items, the text output gives only how many there are and whether the list is complete; JSON output has both lists), and kept with the run in the receipt's history (`receipt.extractions`: the full output, the fields applied and the values they replaced), so any run can be undone by hand.
 
 If the new overall confidence is below 0.5, the run is recorded and nothing is applied (`gated`). The rendition's file name is never changed.
 

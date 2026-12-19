@@ -203,6 +203,8 @@ def plan_changes(
 
     kind = changes["kind"][1] if "kind" in changes else receipt.kind
     items = values["line_items"] = metadata.item_set(kind)
+    if not items.items:
+        values["field_confidence.line_items"] = None
     replaceable = overwrite and (legacy or "line_items" in history.applied)
     if items != stored and _may_replace_items(stored, items, replaceable=replaceable):
         changes["line_items"] = (stored, items)

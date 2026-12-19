@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -167,6 +168,22 @@ def test_an_error_is_named_by_type_and_ends_the_run(
     assert "no items: ExtractionRefusedError; stopped" in captured.out
     assert "PRIVATE" not in captured.out + captured.err
     assert len(stub_api.requests) == 1
+
+
+def test_a_key_that_would_show_is_not_asked_for(
+    stub_api: StubAnthropic,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def visible(_: str) -> str:
+        warnings.warn("Can not control echo", script.getpass.GetPassWarning, 1)
+        return _KEY
+
+    monkeypatch.setattr("getpass.getpass", visible)
+    with warnings.catch_warnings():
+        assert script.main([]) == 1
+    assert "run this in a terminal" in capsys.readouterr().out
+    assert stub_api.requests == []
 
 
 def test_no_key_reads_nothing(

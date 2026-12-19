@@ -477,7 +477,7 @@ A receipt's items are one value: they are written, kept, compared and replaced a
 
 | State | Meaning | Rows |
 |---|---|---|
-| null | Never read for items | 0 |
+| null | Not read for items (or the schema was rolled back since) | 0 |
 | `none` | Read, and the receipt lists no items (or is a statement) | 0 |
 | `complete` | Every item the receipt lists is stored | 1 or more |
 | `incomplete` | The receipt has items, or printed item prices, that aren't stored | 0 or more |
@@ -486,7 +486,7 @@ A receipt's items are one value: they are written, kept, compared and replaced a
 
 **What is an item.** Goods and services, in the document's order (`position`). A discount on its own line is an item with a negative `line_total`. Tax, shipping, tips, order-wide fees, totals and payments aren't items, so items needn't add up to `amount` or `paid_amount`. Quantities, unit prices and totals are stored as printed, with no check that they multiply out, since rounding and bundles make such a check fail on real receipts. `unit_price` has four decimals for fuel and parts prices.
 
-**Cleaning.** The model's items are cleaned before validation, so nothing in them can fail the receipt or cost a second call. What is stored, in the table and in `extractions.output`, is the cleaned list:
+**Cleaning.** The model's items are cleaned before validation, so a bad value in them can't fail the receipt or cost a second call. (An answer that isn't valid JSON still can, as for any field.) What is stored, in the table and in `extractions.output`, is the cleaned list:
 
 | The model returns | Stored | Set `incomplete`? |
 |---|---|---|
@@ -503,7 +503,7 @@ A receipt's items are one value: they are written, kept, compared and replaced a
 | A SKU of more than 13 digits that the card check matches | Null | No |
 | More than 100 items | The first 100 | Yes |
 
-The card check matches one in ten numbers of any length by chance, so a SKU of up to 13 digits, which covers ordinary barcodes, skips it. The price is that an old 13-digit card number printed as a SKU would be kept, and that about one in ten 14-digit carton codes is lost. Gift card codes, licence keys and activation codes have no shape that code can recognise: leaving them out rests on the prompt alone. Items are also kept out of validation errors, which quote their input into the log and the failed run's history.
+The card check matches about one in ten numbers of 13 to 19 digits by chance, so a SKU of up to 13 digits, which covers ordinary barcodes, skips it. The price is that an old 13-digit card number printed as a SKU would be kept, and that about one in ten 14-digit carton codes is lost. Gift card codes, licence keys and activation codes have no shape that code can recognise: leaving them out rests on the prompt alone. Items are also kept out of the errors raised when another field is missing or wrong, which quote their input into the log and the failed run's history. That holds for answers in the shape the schema asks for, which the API enforces.
 
 **Two rules run when the set is written**, where the kind the receipt ends up with is known (a hand edit or a refund link can keep a kind the run disagrees with):
 
@@ -526,9 +526,13 @@ Writing a set always updates the `receipts` row, so `updated_at` moves with the 
 
 **The history can differ from the table, on purpose.** `extractions.output` holds the items as read and cleaned, before the two rules above. `extractions.replaced` holds the old set exactly as it was stored, state and rows, so that is what undoing a run by hand uses.
 
+**Known limit: a stored PDF can be less than the email was.** Re-extraction from a rendition sees one document, and nothing in the prompt says whether the email had others. A list read that way can be called `complete` when another attachment held more items.
+
+**Known limit: a refund with no line totals keeps its signs.** The sign rule looks at line totals only, so negative unit prices on a refund that prints no totals stay negative.
+
 **Known limit: a second copy's items are dropped.** When an item joins an existing receipt as a duplicate, nothing extracted from it is applied, its items included. So when an email that lists no items arrives first and a scan that does is joined to it, the receipt has no items, and its state describes the copy it was read from. To recover them, `unlink` the scan's provenance record, which reads it again into a receipt of its own, then `link` the email's record to that receipt. Between the two steps the purchase counts twice in totals, and the second is refused if the email's receipt has hand edits. Merging two receipts moves no items: each keeps its own.
 
-Search gains `--sku` (exact) and `--item` (substring over line-item descriptions). `show` and JSON output list the items.
+Still to be built: search by `--sku` (exact) and `--item` (substring over line-item descriptions), and the items in `show` and JSON output.
 
 ### 6. Refunds and returns
 

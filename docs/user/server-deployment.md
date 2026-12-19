@@ -923,7 +923,15 @@ Rebuild the image on **every** `playwright` version bump — the browser build i
 
 After an upgrade that touched the renderer, the Dockerfile, or the config, re-run Gates A–D before walking away. After an upgrade that changed the MCP tools, restart each MCP client ([section 10](#10-read-only-mcp-server)).
 
-**The release with receipt migration 000025 (line items)** needs no extra step. From then on new receipts have the items they list read and stored. Its prompt is new too, so every receipt already in the index counts as out of date for `reextract`: nothing is re-read on its own, but a run with `--all` would select the whole catalogue. Check the cost with `--dry-run` first. To go back to the release before, take the receipt directory to version 24 with `goto 24`, as [8.7](#87-recording-renditions-after-the-provenance-schema) shows, after switching the containers to the older release, which works with the newer schema; the newer one doesn't work with the older schema. `goto 24` drops every stored item. The extraction history keeps what each run read, but upgrading again doesn't put the items back.
+**The release with receipt migration 000025 (line items)** needs no extra step. From then on, new receipts have the items they list read and stored; this release has no command that shows them yet. Its prompt is new too, so every receipt already in the index counts as out of date for `reextract`. Nothing is re-read on its own, but a run with `--all` would select the whole catalogue. Try `--dry-run` first. Until ten runs have used the new prompt, its estimate comes from receipts read without items, so it is a little low.
+
+To go back to the release before it, in this order:
+
+1. Stop `ingest` and `scheduler`, with the idle check, as above. The new release fails on the old schema.
+2. Still on the release you are leaving, which has the migration's down file, take the receipt directory to version 24: `goto 24`, as [8.7](#87-recording-renditions-after-the-provenance-schema) shows. This drops every stored item.
+3. Check out the previous release, `build`, then `up -d`.
+
+The extraction history keeps what each run read, but upgrading again doesn't put the items back. Those receipts also count as up to date, since the history says they were read with this prompt, so only `reextract --force` reads them again.
 
 ### 8.2 DLQ recovery
 

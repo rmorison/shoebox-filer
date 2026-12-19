@@ -117,6 +117,8 @@ class TestCleaning:
         assert item.description == "x" * 300
         assert not lost
 
+    # An unpaired surrogate in the model's JSON is refused before cleaning, as
+    # in every text field; the cleaner covers one that comes another way.
     @pytest.mark.parametrize("bad", ["\x00", "\n", "\x85", "\u2028", "\ud800"])
     def test_control_characters_become_spaces(self, bad: str) -> None:
         item, lost = _one(description=f"{bad}Wood{bad}glue", sku=f"A{bad}1")
@@ -127,6 +129,12 @@ class TestCleaning:
     def test_a_card_number_is_scrubbed(self) -> None:
         item, _ = _one(description=f"Gift for {_CARD}")
         assert item.description == "Gift for ending 1111"
+
+    def test_a_control_character_doesnt_hide_a_card_number(self) -> None:
+        split = "4111111\x00111111111"
+        item, _ = _one(description=f"Gift {split}", sku=split)
+        assert "4111111" not in item.description
+        assert item.sku is None
 
     def test_the_scrub_runs_before_the_cut(self) -> None:
         # Cut first, the last digits go and the check no longer matches.
@@ -165,6 +173,8 @@ class TestCleaning:
             ("$1,234.56", "1234.56"),
             ("-$5.00", "-5.00"),
             ("$ -5", "-5.00"),
+            ("- $5.00", "-5.00"),
+            (" 5.00 $ ", "5.00"),
             ("\u22125.00", "-5.00"),
             ("\u20ac12.50", "12.50"),
             (".99", "0.99"),
@@ -192,6 +202,11 @@ class TestCleaning:
             "12,49",
             "1.234,56",
             "1,23,456",
+            # Raised cents, a space or a currency sign between two numbers.
+            "$12 49",
+            "12$49",
+            "1 234.56",
+            "5.00-",
             "1.2.3",
             "-",
             "$",
@@ -278,6 +293,23 @@ class TestMetadata:
 
     def test_no_items(self) -> None:
         assert _meta(line_items_complete=True).item_set() == ItemSet("none")
+
+    def test_no_confidence_without_a_list_to_describe(self) -> None:
+        fc = {"vendor": 0.9, "amount": 0.9, "paid_amount": 0.4, "date": 0.9}
+        sure = {**fc, "line_items": 0.9}
+        empty = _meta(line_items=[], field_confidence=sure)
+        assert empty.field_confidence.line_items is None
+        statement = _meta(kind="statement", line_items=[_BOLTS], field_confidence=sure)
+        assert statement.field_confidence.line_items is None
+        # A hand-edited kind can drop the list too.
+        meta = _meta(line_items=[_BOLTS], field_confidence=sure)
+        changes = _plan(
+            meta,
+            ItemSet(None),
+            overwrite=False,
+            receipt=_receipt(kind="statement", manual_fields=["kind"]),
+        )
+        assert changes == {"line_items": (ItemSet(None), ItemSet("none"))}
 
     def test_what_cleaning_lost_takes_the_flag_back(self) -> None:
         entries = [_BOLTS, {"description": "Glue", "line_total": "free"}]

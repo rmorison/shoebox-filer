@@ -238,7 +238,13 @@ def main(argv: list[str] | None = None) -> int:
     # No library prints a request or a key.
     logging.disable(logging.CRITICAL)
     warnings.simplefilter("ignore")
-    key = getpass.getpass("Anthropic API key (hidden, used for this run only): ")
+    # Without a terminal, getpass would show the key as it is typed.
+    warnings.simplefilter("error", getpass.GetPassWarning)
+    try:
+        key = getpass.getpass("Anthropic API key (hidden, used for this run only): ")
+    except getpass.GetPassWarning:
+        print("The key can't be hidden here: run this in a terminal.")
+        return 1
     if not key.strip():
         print("No key given; nothing was read.")
         return 1

@@ -18,6 +18,7 @@ import pytest
 
 from receipt_index import duplicates, pipeline
 from receipt_index.duplicates import Actor
+from receipt_index.edits import edit_receipt
 from receipt_index.extraction import (
     EXTRACTION_PROMPT_VERSION,
     create_extraction_agent,
@@ -489,6 +490,47 @@ class TestReextract:
         pg_conn.commit()
         app.reextract(receipt, _answer([_DISCOUNT], kind="refund"), overwrite=True)
         assert _rows(pg_conn, receipt.id)[0][4] == "-2.50"
+
+    def test_a_purchase_with_a_linked_refund_keeps_its_kind_and_signs(
+        self, app: _App, pg_conn: Conn
+    ) -> None:
+        receipt = self._old(pg_conn, app)
+        refund = app.ingest(_answer([_BOLTS], kind="refund"))
+        pg_conn.execute(
+            "UPDATE receipt.receipts SET refund_of = %s WHERE id = %s",
+            (receipt.id, refund.id),
+        )
+        pg_conn.commit()
+        app.reextract(receipt, _answer([_DISCOUNT], kind="refund"), overwrite=True)
+        found = get_receipt_by_id(pg_conn, receipt.id)
+        assert found is not None and found.kind == "purchase"
+        assert _rows(pg_conn, receipt.id)[0][4] == "-2.50"
+
+
+class TestOtherChanges:
+    def test_a_merge_moves_no_items(self, app: _App, pg_conn: Conn) -> None:
+        kept = app.ingest(_answer([_BOLTS]))
+        emptied = app.ingest(_answer([_GLUE]))
+        prov = pg_conn.execute(
+            "SELECT id FROM receipt.provenance WHERE receipt_id = %s", (emptied.id,)
+        ).fetchone()
+        assert prov is not None
+        duplicates.link(pg_conn, prov["id"], kept.id, actor=_PERSON)
+        pg_conn.commit()
+        assert _rows(pg_conn, kept.id) == [_BOLTS_ROW]
+        assert _rows(pg_conn, emptied.id) == [(1, *_GLUE_ROW[1:])]
+        assert _state(pg_conn, emptied.id) == "complete"
+
+    def test_a_hand_edited_kind_leaves_the_items(
+        self, app: _App, pg_conn: Conn
+    ) -> None:
+        receipt = app.ingest(_answer([_DISCOUNT]))
+        before = _rows(pg_conn, receipt.id)
+        edit_receipt(
+            pg_conn, receipt.id, {"kind": "refund"}, actor="operator", reason=None
+        )
+        assert _rows(pg_conn, receipt.id) == before
+        assert _state(pg_conn, receipt.id) == "complete"
 
 
 _Scratch = tuple[Conn, str]

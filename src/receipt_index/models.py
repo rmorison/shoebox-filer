@@ -478,7 +478,10 @@ _MAX_SKU_DIGITS = 13
 
 # A printed number: digits, with thousands commas only where they belong, so
 # a decimal comma ("12,49") is refused rather than read as 1249.
-_NUMBER_TEXT = re.compile(r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)?(?:\.[0-9]+)?")
+# Space is allowed after the sign only: "12 49" may be 12.49 with raised cents.
+_NUMBER_TEXT = re.compile(
+    r"([+-]?)\s*((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)?(?:\.[0-9]+)?)"
+)
 
 
 class LineItem(BaseModel):
@@ -512,13 +515,13 @@ def _number(value: object) -> Decimal | None:
         number = Decimal(str(value))
     elif isinstance(value, str):
         text = "".join(
-            ch
+            " " if unicodedata.category(ch) == "Sc" else ch
             for ch in value.replace("\u2212", "-")
-            if not ch.isspace() and unicodedata.category(ch) != "Sc"
         )
-        if not _NUMBER_TEXT.fullmatch(text) or not any(ch.isdigit() for ch in text):
+        match = _NUMBER_TEXT.fullmatch(text.strip())
+        if match is None or not match[2]:
             return None
-        number = Decimal(text.replace(",", ""))
+        number = Decimal(match[1] + match[2].replace(",", ""))
     else:
         return None
     return number if number.is_finite() else None
@@ -565,7 +568,9 @@ def _clean_sku(value: object) -> str | None:
     if _is_blank(sku) or len(sku) > _MAX_SKU:
         return None
     digits = sum(ch.isdecimal() for ch in sku)
-    if digits > _MAX_SKU_DIGITS and scrub_card_numbers(sku) != sku:
+    if digits > _MAX_SKU_DIGITS and (
+        scrub_card_numbers(sku) != sku or scrub_card_numbers(value) != value
+    ):
         return None
     return sku
 
@@ -580,8 +585,11 @@ def _clean_item(raw: object) -> tuple[LineItem | None, bool]:
         raw = raw.model_dump()
     if not isinstance(raw, dict) or not isinstance(raw.get("description"), str):
         return None, True
-    # Scrubbed before it is cut, so the cut can't hide part of a card number.
-    description = scrub_card_numbers(_clean_text(raw["description"]))
+    # Scrubbed before it is cut, so the cut can't hide part of a card number,
+    # and before and after the spaces go in for control characters, which can
+    # break up a number or complete one.
+    description = _clean_text(scrub_card_numbers(raw["description"]))
+    description = scrub_card_numbers(description)
     description = description[:_MAX_ITEM_DESCRIPTION].rstrip()
     if _is_blank(description):
         return None, True
@@ -773,6 +781,9 @@ class ReceiptMetadata(ReceiptMetadataNoItems):
         super()._take_held_out(data)
         self.line_items, lost = clean_line_items(data.get("line_items", []))
         self.line_items_complete = data.get("line_items_complete") is True and not lost
+        if not self.line_items or self.kind == "statement":
+            # No list is stored for it to describe.
+            self.field_confidence.line_items = None
 
     def item_set(self, kind: Kind | None = None) -> ItemSet:
         """The items to store on a receipt whose kind is ``kind``.
