@@ -136,6 +136,47 @@ uv run receipt-index search --vendor amazon
 
 See the [CLI Reference](cli-reference.md) for all search options and more examples.
 
+## 8. Statements (optional)
+
+The service can also read bank, card and loan statements in PDF and extract their lines, for the ledger, a separate project that classifies them. It extracts only: it doesn't classify or match lines. How it works is in the [statement extraction design](../engineering/designs/statement-extraction.md).
+
+Statements come from a Google Drive folder of their own, declared in the YAML config (`receipt-index.yaml`; see `example.receipt-index.yaml` for where the file is looked for) with `documents: statements`:
+
+```yaml
+sources:
+  - name: bank-statements
+    type: gdrive
+    folder_id: "replace-with-statements-folder-id"
+    token_json: ${GDRIVE_TOKEN_JSON}   # from: receipt-index auth gdrive
+    documents: statements
+```
+
+Use a folder no other source reads: the config is refused if a statement source shares its folder ID with any other source. Files in it go to the statement pipeline only, never to receipt extraction. `serve` and `ingest` read the folder; `backfill` refuses it.
+
+**What is read:**
+
+- PDF statements with a text layer, for deposit and card accounts, one account or several in one document (at most 8);
+- loan statements, as the figures they print: nothing is computed;
+- a PDF protected only by an owner password is read, even when its permission flags forbid copying text.
+
+**What is rejected,** with a revision that says why and no lines:
+
+- a scan, or a PDF with no usable text layer;
+- a PDF that needs a password to open, or isn't a PDF: `unreadable`;
+- a document that isn't a statement, such as a loan bill or a tax or escrow notice;
+- a statement over the limits: more than 60 pages, over 25 MiB, too much text for one model call, or more than 8 accounts.
+
+**Held, never partial.** Each account is checked against the statement's own printed figures: the beginning balance plus the lines must equal the ending balance to the cent, dates must fall in the period, and printed running balances and totals must agree. An account that fails is held, with the reason, and none of its lines are served. An account whose beginning balance isn't printed is held; it is never carried over from the previous statement. A document with a text cover page over scanned pages passes the scan test and is then held by these checks.
+
+Then look at the results:
+
+```bash
+uv run receipt-index statements list
+uv run receipt-index statements show <statement-id>
+```
+
+See [`statements`](cli-reference.md#statements) in the CLI reference for every command, and [Statements](troubleshooting.md#statements) in Troubleshooting for held and rejected statements.
+
 ## Integration tests
 
 The integration tests (for contributors) run against the Docker Compose stack: PostgreSQL and GreenMail, a mock mail server. They rebuild and empty tables, so they never guess where that stack listens. `POSTGRES_HOST_PORT`, `GREENMAIL_SMTP_PORT` and `GREENMAIL_IMAP_PORT` must all be set, and `example.env` leaves them commented out. Until all three are set, every integration test skips without connecting, and the skip message names the variables that are missing.
