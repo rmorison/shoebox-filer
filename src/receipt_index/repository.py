@@ -15,6 +15,8 @@ from receipt_index.models import (
     FAILED_RUN_KEY,
     MIN_RECEIPT_CONFIDENCE,
     IngestLogEntry,
+    ItemSet,
+    LineItem,
     Provenance,
     ProvenanceSummary,
     Receipt,
@@ -1322,6 +1324,65 @@ def update_receipt_fields(
             sql.SQL(", ").join(sets), sql.Placeholder("id")
         ),
         params,
+    )
+
+
+def get_line_items(
+    conn: psycopg.Connection[dict[str, Any]], receipt_id: UUID
+) -> ItemSet:
+    """A receipt's stored items, in document order, and what the list means."""
+    cur = conn.execute(
+        """\
+        SELECT r.line_items_state, i.description, i.quantity, i.unit_price,
+               i.line_total, i.sku
+        FROM receipt.receipts r
+        LEFT JOIN receipt.line_items i ON i.receipt_id = r.id
+        WHERE r.id = %(id)s
+        ORDER BY i.position
+        """,
+        {"id": receipt_id},
+    )
+    rows = cur.fetchall()
+    state = rows[0]["line_items_state"] if rows else None
+    return ItemSet(
+        state,
+        # A receipt with no items gives one row of nulls.
+        tuple(LineItem.model_validate(r) for r in rows if r["description"] is not None),
+    )
+
+
+def replace_line_items(
+    conn: psycopg.Connection[dict[str, Any]], receipt_id: UUID, items: ItemSet
+) -> None:
+    """Store ``items`` in place of whatever the receipt holds.
+
+    The only code that writes ``line_items`` or ``line_items_state``. The
+    caller commits, so a receipt and its items land together. The receipt's
+    row is always updated, so its ``updated_at`` moves with its items.
+    """
+    conn.execute(
+        "DELETE FROM receipt.line_items WHERE receipt_id = %(id)s", {"id": receipt_id}
+    )
+    if items.items:
+        with conn.cursor() as cur:
+            cur.executemany(
+                """\
+                INSERT INTO receipt.line_items (
+                    receipt_id, position, description, quantity, unit_price,
+                    line_total, sku
+                ) VALUES (
+                    %(receipt_id)s, %(position)s, %(description)s, %(quantity)s,
+                    %(unit_price)s, %(line_total)s, %(sku)s
+                )
+                """,
+                [
+                    {"receipt_id": receipt_id, "position": n, **item.model_dump()}
+                    for n, item in enumerate(items.items, start=1)
+                ],
+            )
+    conn.execute(
+        "UPDATE receipt.receipts SET line_items_state = %(state)s WHERE id = %(id)s",
+        {"id": receipt_id, "state": items.state},
     )
 
 

@@ -45,15 +45,14 @@ if TYPE_CHECKING:
     from datetime import date
 
     import psycopg
-    from pydantic_ai import Agent
 
     from receipt_index.adapters.base import SourceAdapter
+    from receipt_index.extraction import ReceiptAgent
     from receipt_index.fetching import SourcePool
     from receipt_index.models import (
         Provenance,
         RawReceipt,
         Receipt,
-        ReceiptMetadata,
     )
     from receipt_index.retries import RetryPolicy
     from receipt_index.store import EvidenceStore
@@ -240,7 +239,7 @@ def run_backfill(
     source_name: str,
     source_type: str,
     llm_model: str,
-    agent: Agent[None, ReceiptMetadata] | None,
+    agent: ReceiptAgent | None,
     since: date | None = None,
     until: date | None = None,
     dry_run: bool = False,

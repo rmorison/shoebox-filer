@@ -923,6 +923,8 @@ Rebuild the image on **every** `playwright` version bump — the browser build i
 
 After an upgrade that touched the renderer, the Dockerfile, or the config, re-run Gates A–D before walking away. After an upgrade that changed the MCP tools, restart each MCP client ([section 10](#10-read-only-mcp-server)).
 
+**The release with receipt migration 000025 (line items)** needs no extra step. From then on new receipts have the items they list read and stored. Its prompt is new too, so every receipt already in the index counts as out of date for `reextract`: nothing is re-read on its own, but a run with `--all` would select the whole catalogue. Check the cost with `--dry-run` first. To go back to the release before, take the receipt directory to version 24 with `goto 24`, as [8.7](#87-recording-renditions-after-the-provenance-schema) shows, after switching the containers to the older release, which works with the newer schema; the newer one doesn't work with the older schema. `goto 24` drops every stored item. The extraction history keeps what each run read, but upgrading again doesn't put the items back.
+
 ### 8.2 DLQ recovery
 
 A failed item is retried automatically: a transient failure (the LLM overloaded or rate-limited, a network error) after 30 seconds to 15 minutes without using up an attempt, a content failure after 5 and then 30 minutes. The third content failure is **terminal**, and a skipped item (judged not a receipt) is never retried automatically. See [Retries](cli-reference.md#retries) in the CLI reference. Terminal and skipped items stay where they are until they are requeued by hand with `receipt-index retry`. Nothing in `ingest_log` is ever deleted: a requeue adds a `queued` record, and the next `ingest` runs the item again.

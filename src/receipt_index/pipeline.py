@@ -58,6 +58,7 @@ from receipt_index.repository import (
     record_poll,
     record_rendition,
     record_stored_file,
+    replace_line_items,
     save_drive_cursor,
     save_imap_cursor,
 )
@@ -75,11 +76,11 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     import psycopg
-    from pydantic_ai import Agent
 
     from receipt_index.adapters.base import SourceAdapter
     from receipt_index.duplicates import LinkMethod
     from receipt_index.errors import ErrorClass
+    from receipt_index.extraction import ReceiptAgent
     from receipt_index.fetching import SourcePool
     from receipt_index.locks import SourceLock
     from receipt_index.models import (
@@ -473,8 +474,11 @@ def _insert_receipt(
     source_type: str,
     source_name: str,
 ) -> Receipt:
-    """Insert a new receipt for an item from its extraction. Doesn't commit."""
-    return insert_receipt(
+    """Insert a new receipt, and its items, for an item from its extraction.
+
+    Doesn't commit.
+    """
+    receipt = insert_receipt(
         conn,
         source_id=raw.source_id,
         source_type=source_type,
@@ -499,6 +503,8 @@ def _insert_receipt(
         file_name=raw.file_name,
         commit=False,
     )
+    replace_line_items(conn, receipt.id, metadata.item_set())
+    return receipt
 
 
 def _record_extraction(
@@ -538,7 +544,7 @@ def unlink_to_own_receipt(
     store: EvidenceStore,
     llm_model: str,
     actor: duplicates.Actor,
-    agent: Agent[None, ReceiptMetadata] | None = None,
+    agent: ReceiptAgent | None = None,
 ) -> Receipt:
     """Give a record that joined at ingest a receipt of its own (spec drift c).
 
@@ -584,7 +590,7 @@ def process_item(
     source_name: str,
     source_type: str,
     llm_model: str,
-    agent: Agent[None, ReceiptMetadata] | None = None,
+    agent: ReceiptAgent | None = None,
     policy: RetryPolicy | None = None,
     state: AttemptState | None = None,
 ) -> ItemOutcome:
@@ -828,7 +834,7 @@ def handle_item(
     source_name: str,
     source_type: str,
     llm_model: str,
-    agent: Agent[None, ReceiptMetadata] | None = None,
+    agent: ReceiptAgent | None = None,
     policy: RetryPolicy | None = None,
     statement_agents: StatementAgents | None = None,
     control: RunControl | None = None,
@@ -1086,7 +1092,7 @@ def run_ingest(
     source_name: str,
     source_type: str,
     llm_model: str,
-    agent: Agent[None, ReceiptMetadata] | None = None,
+    agent: ReceiptAgent | None = None,
     dry_run: bool = False,
     limit: int | None = None,
     source_lock: SourceLock | None = None,
@@ -1282,7 +1288,7 @@ def run_due_retries(
     *,
     pool: SourcePool,
     store: EvidenceStore,
-    agents: Mapping[str, Agent[None, ReceiptMetadata]],
+    agents: Mapping[str, ReceiptAgent],
     llm_model: str,
     policy: RetryPolicy | None = None,
     own_source: str | None = None,

@@ -36,7 +36,12 @@ from pydantic_ai.exceptions import UnexpectedModelBehavior
 
 from receipt_index.cli import cli
 from receipt_index.mcp_server import startup_check
-from receipt_index.models import FieldConfidence, Payment, ReceiptMetadata
+from receipt_index.models import (
+    FieldConfidence,
+    LineItem,
+    Payment,
+    ReceiptMetadata,
+)
 from receipt_index.repository import save_drive_cursor
 
 from .conftest import (
@@ -187,6 +192,8 @@ def _meta(subject: str) -> ReceiptMetadata:
         field_confidence=FieldConfidence(
             vendor=0.9, amount=0.9, paid_amount=0.9, date=0.9
         ),
+        line_items=[LineItem(description="Day pass", line_total=Decimal("12.50"))],
+        line_items_complete=True,
     )
 
 
@@ -379,7 +386,25 @@ def test_write_paths_run_as_the_write_login(
         field_confidence=FieldConfidence(
             vendor=0.8, amount=0.8, paid_amount=0.8, date=0.8, payment=0.8
         ),
+        line_items=[
+            LineItem(
+                description="Day pass",
+                quantity=Decimal(2),
+                unit_price=Decimal("10"),
+                line_total=Decimal("20"),
+                sku="DP-1",
+            )
+        ],
+        line_items_complete=True,
     )
+    # What ingest stored (000025): the items, and the receipt's state.
+    items = (
+        "SELECT r.line_items_state, i.line_total, i.sku FROM receipt.receipts r"
+        " JOIN receipt.line_items i ON i.receipt_id = r.id WHERE r.id = %s"
+    )
+    assert pg_conn.execute(items, (receipt["id"],)).fetchall() == [
+        {"line_items_state": "complete", "line_total": Decimal("12.50"), "sku": None}
+    ]
     before = pg_conn.execute(
         "SELECT count(*) AS n FROM receipt.extractions WHERE receipt_id = %s",
         (receipt["id"],),
@@ -427,6 +452,10 @@ def test_write_paths_run_as_the_write_login(
             "payment": 0.8,
         },
     }, result.output
+    # The old set is deleted and the new one inserted.
+    assert pg_conn.execute(items, (receipt["id"],)).fetchall() == [
+        {"line_items_state": "complete", "line_total": Decimal("20.00"), "sku": "DP-1"}
+    ]
     pg_conn.commit()
 
     # 4b. edit, edit --clear-manual and history: the hand-edit columns,
@@ -676,6 +705,9 @@ _UNWRITTEN = [
     ("duplicate_candidates", "status"),
     ("duplicate_candidates", "decided_by"),
     ("provenance_link_history", "created_at"),
+    # 000025: an item's id and time come from their defaults.
+    ("line_items", "id"),
+    ("line_items", "created_at"),
 ]
 
 
@@ -723,6 +755,9 @@ def test_write_login_cannot_insert_columns_nothing_writes(
         "UPDATE receipt.duplicate_candidates SET reason = 'changed'",
         "DELETE FROM receipt.duplicate_candidates",
         "UPDATE receipt.provenance SET source_id = 'changed'",
+        # 000025: a set of items is deleted and inserted, never edited.
+        "UPDATE receipt.line_items SET description = 'changed'",
+        "TRUNCATE receipt.line_items",
     ],
 )
 def test_write_login_cannot_change_history_or_schema(
@@ -752,7 +787,13 @@ def test_read_login_can_read_every_table_pg_dump_reads(read_conn: Conn) -> None:
     names = [t["name"] for t in tables]
     assert "public.schema_migrations_public" in names
     assert "receipt.receipts" in names
-    for table in ("stored_files", "file_locations", "provenance", "provenance_files"):
+    for table in (
+        "stored_files",
+        "file_locations",
+        "provenance",
+        "provenance_files",
+        "line_items",
+    ):
         assert f"receipt.{table}" in names
     for name in names:
         read_conn.execute(
@@ -769,6 +810,9 @@ def test_read_login_passes_the_mcp_check_and_cannot_write(read_conn: Conn) -> No
             "INSERT INTO receipt.ingest_log (source_id, source_type, status) "
             "VALUES ('x', 'imap', 'started')"
         )
+    read_conn.rollback()
+    with pytest.raises(errors.InsufficientPrivilege):
+        read_conn.execute("DELETE FROM receipt.line_items")
     read_conn.rollback()
 
 

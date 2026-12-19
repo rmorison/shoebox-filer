@@ -839,6 +839,8 @@ class TestIngestRecordsItsExtraction:
             "field_confidence.paid_amount",
             "field_confidence.date",
             "kind",
+            # The items are always written, if only to say there are none.
+            "line_items",
         }  # paid_amount is None in this extraction, so it wasn't written
 
     def test_order_number_and_payment_are_stored(

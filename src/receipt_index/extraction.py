@@ -9,22 +9,31 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, Final, ParamSpec, TypeVar
 
-from pydantic_ai import Agent, BinaryContent
+from pydantic_ai import Agent, BinaryContent, capture_run_messages
 from pydantic_ai.capabilities import RaiseContentFilterError
 from pydantic_ai.exceptions import ContentFilterError
+from pydantic_ai.usage import RunUsage
 
-from receipt_index.llm import anthropic_model, quiet_payload_loggers
+from receipt_index.llm import (
+    OutputCeilingReachedError,
+    StopAtCeiling,
+    anthropic_model,
+    quiet_payload_loggers,
+    was_retried,
+    with_ceiling,
+)
 from receipt_index.models import (
     Attachment,
     ExtractionResult,
     RawReceipt,
     ReceiptMetadata,
+    ReceiptMetadataNoItems,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +46,14 @@ _R = TypeVar("_R")
 # likely receipt link URLs in the text of an HTML-only email. 4 sends a
 # scanned PDF attachment (no text layer) to the model as a document. 5 added
 # order_number and payment, with their field confidences. 6 added kind, and
-# asks a refund or credit for the original order number it refers to.
-EXTRACTION_PROMPT_VERSION = 6
+# asks a refund or credit for the original order number it refers to. 7 added
+# line_items, line_items_complete and the mark on an attachment left out.
+EXTRACTION_PROMPT_VERSION = 7
+
+# The most output tokens for one reading, thinking included. 100 line items
+# take about 5,000. At 56 tokens a second or more it ends inside the request
+# timeout (llm.LLM_REQUEST_TIMEOUT_SECONDS).
+EXTRACTION_OUTPUT_TOKENS: Final = 10_000
 
 # The amount, paid-amount and field-confidence rules, shared by both prompts
 # so that they can't drift apart. See the receipt data-model design, §1 and §2.
@@ -74,13 +89,19 @@ was paid or returned, use null: null means not known, and 0 means nothing was \
 charged.
 """
 
-_FIELD_CONFIDENCE_RULE = """\
+# The parts of both prompts that ask for line items. The second reading of a
+# receipt too long for the output limit leaves them out (_without_items).
+_LINE_ITEM_CONFIDENCE = """\
+ For line_items: your confidence in the list, or null when it is empty.\
+"""
+
+_FIELD_CONFIDENCE_RULE = f"""\
 - field_confidence: Your confidence in each of vendor, amount, paid_amount and \
 date, from 0.0 to 1.0. Each is always a number, even when paid_amount is null \
 (then it is your confidence that the document does not say what was paid). Go \
 below 0.5 when a figure is inferred rather than printed on the document. For \
 order_number, payment and kind: your confidence in each, or null when the \
-field is null.
+field is null.{_LINE_ITEM_CONFIDENCE}
 """
 
 # The order number and payment fields, shared by both prompts. See the receipt
@@ -122,6 +143,34 @@ its own period (a utility, phone or subscription statement) is a purchase.
 paid_amount are never negative, whatever the kind.
 """
 
+# The receipt's own items, shared by both prompts. See the receipt data-model
+# design, §5. Gift card codes and licence keys can't be recognised by code, so
+# leaving them out rests on this alone.
+_LINE_ITEM_RULES = """\
+- line_items: The goods or services the receipt lists one by one, in the \
+document's order, the first 100 at most. Each has a description as printed \
+(without its prices) and, where printed, a quantity, unit_price, line_total \
+and sku (the SKU, item, product or part number). Rules:
+  - Tax, shipping, delivery, tips, order-wide fees, subtotals, totals and \
+payments are not items.
+  - A discount or coupon printed on its own line is an item with a negative \
+line_total.
+  - On a refund or credit, give what was returned as positive amounts, as \
+amount is, even when they are printed as negative. On a statement, leave \
+line_items empty.
+  - Every value is text. Write a number plainly, with a point for decimals \
+("1234.56", "-2.50"), and use "" for anything not printed. Never work out a \
+price or a quantity.
+  - Leave out gift card codes, licence keys, activation codes, and card or \
+account numbers, even when printed on an item's line.
+- line_items_complete: true when line_items holds every item the receipt \
+lists, or the receipt lists none. false when an item was left out (past the \
+first 100, cut off, unreadable), when the receipt says there are items but \
+doesn't list them, or when an attachment that may hold items is marked \
+"(content not included)". Leaving out tax, shipping, a payment or a code \
+doesn't make it false.
+"""
+
 # A receipt that is only a link to a hosted receipt. Shared by both prompts.
 _RECEIPT_LINK_RULE = """\
 - receipt_link: When the receipt's details (the amounts, the items) are not \
@@ -153,6 +202,7 @@ of the attachment exactly as listed under "Attachments", or "body" when the \
 receipt is in the email text itself. Use null when you can't tell, for \
 example when the only attachment holds terms and conditions.
 {_RECEIPT_LINK_RULE}\
+{_LINE_ITEM_RULES}\
 
 If PDF attachment content is provided below the email body, use it as additional \
 context for extraction. The PDF content often contains the detailed receipt with \
@@ -188,7 +238,8 @@ or PDF), extract the following fields:
 - confidence: Your confidence in the extraction from 0.0 to 1.0. \
 Use below 0.5 if this does not appear to be a receipt or key fields are unclear.
 {_FIELD_CONFIDENCE_RULE}\
-{_RECEIPT_LINK_RULE}
+{_RECEIPT_LINK_RULE}\
+{_LINE_ITEM_RULES}
 Payment confirmations (Zelle, Venmo, PayPal, bank transfers, wire transfers) \
 are valid receipts. The vendor is the payment recipient. Use high confidence \
 if the amount, recipient, and date are clearly visible.
@@ -212,7 +263,7 @@ _MAX_EMAIL_PDF_BYTES = 20_000_000
 
 
 def _to_extraction_result(result: Any) -> ExtractionResult:
-    """Convert a pydantic-ai AgentRunResult to an ExtractionResult."""
+    """Convert a ReceiptRun to an ExtractionResult."""
     usage = result.usage
     return ExtractionResult(
         metadata=result.output,
@@ -226,23 +277,88 @@ def _to_extraction_result(result: Any) -> ExtractionResult:
 _IMAGE_CONTENT_TYPES = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
 
 
+def _without_items(system_prompt: str) -> str:
+    """``system_prompt`` with nothing that asks for line items."""
+    return system_prompt.replace(_LINE_ITEM_RULES, "").replace(
+        _LINE_ITEM_CONFIDENCE, ""
+    )
+
+
+@dataclass(frozen=True)
+class ReceiptRun:
+    """One receipt's reading: the metadata, and the tokens of every call."""
+
+    output: ReceiptMetadata
+    usage: RunUsage
+
+
+class ReceiptAgent:
+    """Reads a receipt, once more without its items when they don't fit.
+
+    ``full`` asks for everything. When its first answer stops at the output
+    limit, a retry would stop in the same place, so ``no_items`` (the same
+    model and settings, a prompt and an output type without items) reads the
+    receipt instead, and the items are marked incomplete. Two model requests
+    at most, whichever way it goes: ``full`` may retry an invalid answer
+    once, and a cut-off after that isn't read again; ``no_items`` never
+    retries. The item timeout (config.py) budgets for two.
+    """
+
+    def __init__(
+        self,
+        full: Agent[None, ReceiptMetadata],
+        no_items: Agent[None, ReceiptMetadataNoItems],
+    ) -> None:
+        self._full = full
+        self._no_items = no_items
+
+    def run_sync(self, message: Any) -> ReceiptRun:
+        """Read one receipt. A second cut-off raises, as any item error."""
+        with capture_run_messages() as messages:
+            try:
+                result = self._full.run_sync(message)
+                return ReceiptRun(result.output, result.usage)
+            except OutputCeilingReachedError as exc:
+                if was_retried(messages):
+                    raise
+                # The cut-off response isn't in the run's usage or messages.
+                cut_off = RunUsage(requests=1) + exc.response.usage
+        # Outside the handler, so a failure here has no cut-off output in its
+        # chain.
+        logger.info("Output limit reached; reading again without line items")
+        second = self._no_items.run_sync(message)
+        fields = second.output
+        return ReceiptRun(
+            # No line_items_complete, so the items read as incomplete.
+            ReceiptMetadata(**fields.model_dump(), receipt_link=fields.receipt_link),
+            cut_off + second.usage,
+        )
+
+
 def create_extraction_agent(
     *,
     api_key: str,
     model: str,
     system_prompt: str = _SYSTEM_PROMPT,
-) -> Agent[None, ReceiptMetadata]:
-    """Create a pydantic-ai Agent configured for receipt extraction."""
+) -> ReceiptAgent:
+    """Create the agent that reads receipts with ``system_prompt``."""
     # Receipt text and the model's output never reach a DEBUG log.
     quiet_payload_loggers()
     llm, settings = anthropic_model(api_key=api_key, model=model)
-    return Agent(
-        llm,
-        output_type=ReceiptMetadata,
-        system_prompt=system_prompt,
-        model_settings=settings,
+    shared: dict[str, Any] = {
+        "model": StopAtCeiling(llm),
+        "model_settings": with_ceiling(settings, EXTRACTION_OUTPUT_TOKENS),
         # A refusal ends the run, even after partial text.
-        capabilities=[RaiseContentFilterError()],
+        "capabilities": [RaiseContentFilterError()],
+    }
+    return ReceiptAgent(
+        Agent(output_type=ReceiptMetadata, system_prompt=system_prompt, **shared),
+        Agent(
+            output_type=ReceiptMetadataNoItems,
+            system_prompt=_without_items(system_prompt),
+            retries=0,
+            **shared,
+        ),
     )
 
 
@@ -290,7 +406,7 @@ def _refusals_as_item_errors(func: Callable[_P, _R]) -> Callable[_P, _R]:
 def extract_metadata(
     raw: RawReceipt,
     *,
-    agent: Agent[None, ReceiptMetadata] | None = None,
+    agent: ReceiptAgent | None = None,
 ) -> ExtractionResult:
     """Extract structured metadata from a raw receipt.
 
@@ -308,7 +424,7 @@ def extract_metadata(
 def _extract_from_email(
     raw: RawReceipt,
     *,
-    agent: Agent[None, ReceiptMetadata] | None = None,
+    agent: ReceiptAgent | None = None,
 ) -> ExtractionResult:
     """Extract metadata from an email-sourced receipt."""
     if agent is None:
@@ -316,7 +432,12 @@ def _extract_from_email(
         raise ValueError(msg)
 
     pdfs = _read_pdf_attachments(raw.attachments)
-    prompt = _build_prompt(raw, pdf_text=pdfs.text, pdf_name=pdfs.text_name)
+    prompt = _build_prompt(
+        raw,
+        pdf_text=pdfs.text,
+        pdf_name=pdfs.text_name,
+        sent=pdfs.sent(raw.attachments),
+    )
 
     images = _image_attachments(raw.attachments)
     if not pdfs.documents and not images:
@@ -343,7 +464,7 @@ def _extract_from_email(
 def _extract_from_document(
     raw: RawReceipt,
     *,
-    agent: Agent[None, ReceiptMetadata] | None = None,
+    agent: ReceiptAgent | None = None,
 ) -> ExtractionResult:
     """Extract metadata from a Drive-sourced document (PDF or image).
 
@@ -373,7 +494,7 @@ def _extract_from_document(
 def _extract_from_pdf_document(
     pdf_bytes: bytes,
     *,
-    agent: Agent[None, ReceiptMetadata],
+    agent: ReceiptAgent,
 ) -> ExtractionResult:
     """Extract metadata from a PDF document.
 
@@ -408,7 +529,7 @@ def _extract_from_image(
     image_data: bytes,
     content_type: str,
     *,
-    agent: Agent[None, ReceiptMetadata],
+    agent: ReceiptAgent,
 ) -> ExtractionResult:
     """Extract metadata from an image file by sending it to the LLM via vision."""
     result: Any = agent.run_sync(
@@ -426,7 +547,7 @@ def extract_from_rendition(
     *,
     subject: str,
     sender: str,
-    agent: Agent[None, ReceiptMetadata],
+    agent: ReceiptAgent,
 ) -> ExtractionResult:
     """Extract metadata from a stored rendition (the receipt's PDF).
 
@@ -462,9 +583,18 @@ def _has_sufficient_text(text: str) -> bool:
 
 
 def _build_prompt(
-    raw: RawReceipt, *, pdf_text: str | None = None, pdf_name: str | None = None
+    raw: RawReceipt,
+    *,
+    pdf_text: str | None = None,
+    pdf_name: str | None = None,
+    sent: Sequence[Attachment] = (),
 ) -> str:
-    """Build the user prompt from raw receipt data."""
+    """Build the user prompt from raw receipt data.
+
+    ``sent`` is the attachments whose content goes with it; any other is
+    marked, so the model can't take a list of items for complete when some
+    may be in a file it never saw.
+    """
     parts = [
         f"Subject: {raw.subject}",
         f"From: {raw.sender}",
@@ -486,7 +616,10 @@ def _build_prompt(
         parts.append("--- Attachments ---")
         for att in raw.attachments:
             name = _label_name(att.filename)
-            parts.append(f"- {name} ({_base_content_type(att.content_type)})")
+            line = f"- {name} ({_base_content_type(att.content_type)})"
+            if not any(att is s for s in sent):
+                line += " (content not included)"
+            parts.append(line)
 
     if pdf_text:
         parts.append("")
@@ -504,13 +637,24 @@ def _build_prompt(
 class _PdfAttachments:
     """An email's PDF attachments, as the extractor gets them.
 
-    ``text`` is the first PDF with text, by name; ``documents`` are the
-    scanned PDFs (no text layer) sent to the model as they are.
+    ``text`` is the text of ``text_source``, the first PDF with any;
+    ``documents`` are the scanned PDFs (no text layer) sent to the model as
+    they are.
     """
 
-    text_name: str | None = None
+    text_source: Attachment | None = None
     text: str | None = None
     documents: list[Attachment] = field(default_factory=list)
+
+    @property
+    def text_name(self) -> str | None:
+        return None if self.text_source is None else self.text_source.filename
+
+    def sent(self, attachments: list[Attachment]) -> list[Attachment]:
+        """Which of the email's ``attachments`` go to the model: the images
+        all do, and these PDFs."""
+        text = [] if self.text_source is None else [self.text_source]
+        return [*text, *self.documents, *_image_attachments(attachments)]
 
 
 def _read_pdf_attachments(attachments: list[Attachment]) -> _PdfAttachments:
@@ -544,7 +688,7 @@ def _read_pdf_attachments(attachments: list[Attachment]) -> _PdfAttachments:
             reason = f"{read.pages} pages, over {_MAX_EMAIL_PDF_PAGES}"
         elif _has_sufficient_text(read.text):
             if pdfs.text is None:
-                pdfs.text_name, pdfs.text = att.filename, read.text
+                pdfs.text_source, pdfs.text = att, read.text
             continue
         elif read.encrypted:
             reason = "encrypted"
