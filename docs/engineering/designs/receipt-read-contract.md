@@ -105,7 +105,7 @@ So `get_receipt` for a missing ID returns exactly `not_found: Receipt not found:
 
 - An argument that fails the tool's input schema (a wrong type, `limit` outside 1-200, a negative `offset`, an unknown `kind`, a malformed date) is refused by the MCP layer before the tool runs, with text starting `Error executing tool`. That is a caller's bug, not a result to branch on.
   - This text can repeat what the client sent: the limits in the table above cover only errors with a code. Each wrong value is shown, shortened if it is long (to about 50 characters in the pydantic version this was checked with, 2.13.4).
-  - One value is shown for each thing wrong, so a `kind` list with many wrong entries gives a long text. If a required argument is missing, the text shows part of all the arguments sent.
+  - One value is shown for each thing wrong, so a `kind` list with many wrong entries gives a long text. If a required argument is missing, the text shows all the arguments sent, shortened together in the same way.
   - The wording and the shortening belong to the MCP layer and aren't part of this contract. A client that logs the text treats it as holding its own input.
 - A server fault (for example the database unreachable) returns `Error executing tool <name>` with no detail. The client retries later.
 
