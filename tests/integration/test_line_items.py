@@ -604,7 +604,9 @@ class TestSearch:
         refund = app.ingest(_answer([_BOLTS], kind="refund"))
         assert set(self._find(pg_conn, item="bolts")) == {purchase.id, refund.id}
         assert self._find(pg_conn, item="bolts", kinds=["refund"]) == [refund.id]
-        assert self._find(pg_conn, item="bolts", needs_review=True) == []
+        unpaid = app.ingest(_answer([_BOLTS], paid_amount=None))
+        app.ingest(_answer([_GLUE], paid_amount=None))
+        assert self._find(pg_conn, item="bolts", needs_review=True) == [unpaid.id]
 
 
 class TestWithLineItems:

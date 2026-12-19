@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
+import psycopg
 import pytest
 from click.testing import CliRunner
 
@@ -55,7 +56,7 @@ def _show(
         {**_RECEIPT_ROW, "line_items_state": state, "line_items": items}
     )
     with (
-        patch("receipt_index.db.get_connection"),
+        patch("receipt_index.db.get_connection") as connect,
         patch("receipt_index.repository.get_receipt_by_id", return_value=receipt),
         patch("receipt_index.repository.with_provenance", return_value=[receipt]),
         patch("receipt_index.repository.with_line_items", return_value=[receipt]),
@@ -65,6 +66,10 @@ def _show(
             cli, ["--config", str(config_file), "show", str(receipt.id), *args]
         )
     assert result.exit_code == 0, result.output
+    # The state and the items must come from one snapshot.
+    conn = connect.return_value.__enter__.return_value
+    assert conn.isolation_level == psycopg.IsolationLevel.REPEATABLE_READ
+    assert conn.read_only is True
     return result.output
 
 
@@ -178,3 +183,21 @@ def test_the_text_table_loads_no_items(
         result = CliRunner().invoke(cli, ["--config", str(config_file), "search"])
     assert result.exit_code == 0, result.output
     load.assert_not_called()
+
+
+@pytest.mark.usefixtures("search_page")
+def test_search_json_lists_each_receipts_items(
+    config_file: Path,  # noqa: F811
+) -> None:
+    receipts = [
+        ReceiptWithItems.model_validate({**_RECEIPT_ROW, "line_items": items})
+        for items in ([_BOLTS, _DISCOUNT], [])
+    ]
+    with patch("receipt_index.repository.with_line_items", return_value=receipts):
+        result = CliRunner().invoke(
+            cli, ["--config", str(config_file), "search", "--output", "json"]
+        )
+    assert result.exit_code == 0, result.output
+    first, second = json.loads(result.output)["receipts"]
+    assert [i["line_total"] for i in first["line_items"]] == ["24.98", "-2.50"]
+    assert second["line_items"] == []

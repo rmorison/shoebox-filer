@@ -139,7 +139,7 @@ or statement may still count as spend: say a total over older receipts is
 provisional. order_number and the payment
 fields (payment_method, payment_last4, payer) are as printed on the receipt,
 and null when it doesn't show them; payment_last4 is only ever the last four
-digits. get_receipt lists a receipt's line_items as printed;
+digits. get_receipt lists a receipt's line_items;
 line_items_state, in both tools, says whether that list is complete: split an
 order by its items only when it is, and remember tax and shipping aren't items.
 search_receipts and get_receipt follow the receipt read contract
@@ -351,9 +351,14 @@ _CONTRACT_VERSION_DESCRIPTION: Final = (
 
 
 class LineItemOut(BaseModel):
-    """One item a receipt lists, as printed. Amounts are in its currency."""
+    """One item a receipt lists. Amounts are in the receipt's currency."""
 
-    position: int = Field(description="Its place on the document, from 1.")
+    position: int = Field(
+        description=(
+            "Its place in the stored list, from 1, in document order. An item "
+            "that couldn't be stored leaves no gap."
+        )
+    )
     description: str
     quantity: str | None = Field(
         description="Three decimals, above zero; null when none was read."
@@ -363,8 +368,9 @@ class LineItemOut(BaseModel):
     )
     line_total: str | None = Field(
         description=(
-            "Two decimals; negative for a discount. On a refund or credit, "
-            "returned items are positive. Null when none was read."
+            "Two decimals; negative for a discount. On a receipt read as a "
+            "refund or credit, returned items are positive; changing the kind "
+            "later changes no sign. Null when none was read."
         )
     )
     sku: str | None

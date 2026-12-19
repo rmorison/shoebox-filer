@@ -1002,7 +1002,11 @@ class Receipt(BaseModel):
 
 
 class StoredLineItem(BaseModel):
-    """One of a receipt's stored items, with its place on the document."""
+    """One of a receipt's stored items.
+
+    ``position`` counts the stored items from 1, in document order: an item
+    that couldn't be stored leaves no gap.
+    """
 
     position: int
     description: str

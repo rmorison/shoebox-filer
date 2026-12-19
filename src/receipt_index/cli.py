@@ -1286,6 +1286,8 @@ def retry(
 @click.pass_context
 def show(ctx: click.Context, receipt_id: str, output_format: str) -> None:
     """Show details for a specific receipt."""
+    import psycopg
+
     from receipt_index.db import get_connection
     from receipt_index.duplicates import merged_into_this
     from receipt_index.repository import (
@@ -1307,6 +1309,10 @@ def show(ctx: click.Context, receipt_id: str, output_format: str) -> None:
 
     merged_here: list[UUID] = []
     with get_connection(config.database.url) as conn:
+        # One read-only snapshot, so line_items_state describes the items
+        # read with it even if a re-extraction commits in between.
+        conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        conn.read_only = True
         receipt = get_receipt_by_id(conn, uid)
         if receipt is not None:
             (receipt,) = with_line_items(conn, with_provenance(conn, [receipt]))

@@ -73,7 +73,7 @@ Each is `null` when the receipt doesn't show it, and on receipts extracted befor
 
 ### Line items
 
-A receipt's `line_items` are the items it lists, in the order printed: `position` (from 1), `description`, `quantity`, `unit_price`, `line_total` and `sku`. Each figure is as printed, never worked out from the others, and `null` when the receipt doesn't show it or it couldn't be read.
+A receipt's `line_items` are the items it lists, in the order printed: `position`, `description`, `quantity`, `unit_price`, `line_total` and `sku`. Each figure is the printed one, apart from its sign and rounding. It is never worked out from the others, and it is `null` when the receipt doesn't show it or it couldn't be read. `position` counts the stored items from 1, so an item that couldn't be stored leaves no gap.
 
 `line_items_state` says what the stored list means:
 
@@ -84,7 +84,9 @@ A receipt's `line_items` are the items it lists, in the order printed: `position
 | `none` | The receipt lists no items |
 | `null` | The receipt was never read for items. [Re-extract](#reextract) it to read them |
 
-Split an order by its items only when the state is `complete`. Even then they needn't add up to `amount` or `paid_amount`, because tax, shipping and tips aren't items. A discount on its own line is an item with a negative `line_total`. On a refund or credit, returned items are positive, as its amounts are. A `statement` is read as having no items.
+Split an order by its items only when the state is `complete`. Even then they needn't add up to `amount` or `paid_amount`, because tax, shipping and tips aren't items. A discount on its own line is an item with a negative `line_total`. A `statement` is read as having no items.
+
+On a receipt read as a refund or credit, returned items are positive, as its amounts are, even when it prints them as negatives. Unit prices stay negative if it prints no line totals. Signs are set when the items are stored: changing the kind later, with [`edit`](#edit) for example, changes neither the items nor their signs.
 
 When an incoming email or scan joins an existing receipt as a [duplicate](#duplicates), the items it lists aren't added: the receipt keeps the list, and the state, of the copy it was read from.
 
@@ -453,14 +455,14 @@ Vendor:       Amazon
 Amount:       47.99 USD (paid)
 Paid:         47.99
 Total:        47.99
+Kind:         purchase
+Net paid:     35.99 (refunded 12.00)
 Date:         2026-01-15
 Description:  Wireless keyboard
 Order:        123-4567890
 Payment:      card ending 1234 (Jane Doe)
 Items:        1
   1. Wireless keyboard: qty 1, each 44.99, total 44.99
-Kind:         purchase
-Net paid:     35.99 (refunded 12.00)
 Confidence:   0.95
 Field Conf:   vendor 0.98, amount 0.95, paid_amount 0.90, date 0.97
 PDF:          renditions/2026/01/2026-01-15__amazon__47.99.pdf
@@ -1093,7 +1095,7 @@ All seven tools are read-only. The four receipt tools are below; the three state
 
 `search_receipts` and `get_receipt` follow the [receipt read contract](../engineering/designs/receipt-read-contract.md), version 1: it names the fields a client can rely on, their formats, the paging and the error codes. Each result carries `contract_version`. A refused call is an error whose message starts with a code, `not_found`, `invalid_id` or `invalid_argument`, then `: ` and a message; for an unknown ID it is `not_found: Receipt not found: <id>`.
 
-Each receipt is the `show --output json` record plus `file: {path, exists}`. `path` is the PDF's absolute path on the host running the server. The `source` filter is an exact match on `source_name`. Results carry no file content; only `get_receipt_file` returns content.
+Each receipt is the `show --output json` record plus `file: {path, exists}`, except that `search_receipts` leaves out `line_items`. `path` is the PDF's absolute path on the host running the server. The `source` filter is an exact match on `source_name`. Results carry no file content; only `get_receipt_file` returns content.
 
 **Paging.** Call again with `offset` set to `next_offset` until `next_offset` is `null`, then check that you received `total` results. Results are ordered newest first, then by vendor, then by ID. If an ingest commits between two calls, rows can shift between pages, and `total` changes with them. Re-run from offset 0, or narrow the date range, when you need a complete set.
 
