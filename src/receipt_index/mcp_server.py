@@ -368,9 +368,10 @@ class LineItemOut(BaseModel):
     )
     line_total: str | None = Field(
         description=(
-            "Two decimals; negative for a discount. On a receipt read as a "
-            "refund or credit, returned items are positive; changing the kind "
-            "later changes no sign. Null when none was read."
+            "Two decimals; negative for a discount. On a receipt that was a "
+            "refund or credit when its items were stored, returned items are "
+            "normally positive; changing the kind later changes no sign. Null "
+            "when none was read."
         )
     )
     sku: str | None

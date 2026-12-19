@@ -86,7 +86,7 @@ A receipt's `line_items` are the items it lists, in the order printed: `position
 
 Split an order by its items only when the state is `complete`. Even then they needn't add up to `amount` or `paid_amount`, because tax, shipping and tips aren't items. A discount on its own line is an item with a negative `line_total`. A `statement` is read as having no items.
 
-On a receipt read as a refund or credit, returned items are positive, as its amounts are, even when it prints them as negatives. Unit prices stay negative if it prints no line totals. Signs are set when the items are stored: changing the kind later, with [`edit`](#edit) for example, changes neither the items nor their signs.
+When items are stored on a refund or credit, returned items are normally positive, as its amounts are: if the line totals add up to less than zero, every total changes sign and unit prices become positive. Without line totals, unit prices can stay negative. Signs are set when the items are stored: changing the kind later, with [`edit`](#edit) for example, changes neither the items nor their signs.
 
 When an incoming email or scan joins an existing receipt as a [duplicate](#duplicates), the items it lists aren't added: the receipt keeps the list, and the state, of the copy it was read from.
 

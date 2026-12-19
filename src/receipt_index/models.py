@@ -486,7 +486,7 @@ _NUMBER_TEXT = re.compile(
 
 
 class LineItem(BaseModel):
-    """One item a receipt lists, as printed on it."""
+    """One item a receipt lists, as cleaned for storing."""
 
     description: str
     quantity: Decimal | None = None
