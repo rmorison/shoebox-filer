@@ -255,6 +255,19 @@ class TestIngest:
         assert stored is not None
         assert stored.field_confidence["line_items"] == 0.8
 
+    def test_a_statement_stores_no_list_and_no_confidence_in_one(
+        self, app: _App, pg_conn: Conn
+    ) -> None:
+        receipt = app.ingest(_answer([_BOLTS], kind="statement"))
+
+        assert _rows(pg_conn, receipt.id) == []
+        assert _state(pg_conn, receipt.id) == "none"
+        stored = get_receipt_by_id(pg_conn, receipt.id)
+        assert stored is not None
+        assert "line_items" not in stored.field_confidence
+        (run,) = _runs(pg_conn, receipt.id)
+        assert "field_confidence.line_items" not in run["applied_fields"]
+
     def test_a_discount_line(self, app: _App, pg_conn: Conn) -> None:
         receipt = app.ingest(_answer([_BOLTS, _DISCOUNT]))
         assert _rows(pg_conn, receipt.id)[1] == (

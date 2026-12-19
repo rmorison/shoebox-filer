@@ -477,10 +477,10 @@ _MAX_SKU = 100
 _MAX_SKU_DIGITS = 13
 
 # A printed number: digits, with thousands commas only where they belong, so
-# a decimal comma ("12,49") is refused rather than read as 1249.
+# a decimal comma ("12,49", "0,500") is refused rather than read as 1249 or 500.
 # Space is allowed after the sign only: "12 49" may be 12.49 with raised cents.
 _NUMBER_TEXT = re.compile(
-    r"([+-]?)\s*((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)?(?:\.[0-9]+)?)"
+    r"([+-]?)\s*((?:[1-9][0-9]{0,2}(?:,[0-9]{3})+|[0-9]+)?(?:\.[0-9]+)?)"
 )
 
 
@@ -514,8 +514,9 @@ def _number(value: object) -> Decimal | None:
     elif isinstance(value, float):
         number = Decimal(str(value))
     elif isinstance(value, str):
+        # Not the cent sign: "99\u00a2" isn't 99.
         text = "".join(
-            " " if unicodedata.category(ch) == "Sc" else ch
+            " " if unicodedata.category(ch) == "Sc" and ch not in "\u00a2\uffe0" else ch
             for ch in value.replace("\u2212", "-")
         )
         match = _NUMBER_TEXT.fullmatch(text.strip())
@@ -781,8 +782,9 @@ class ReceiptMetadata(ReceiptMetadataNoItems):
         super()._take_held_out(data)
         self.line_items, lost = clean_line_items(data.get("line_items", []))
         self.line_items_complete = data.get("line_items_complete") is True and not lost
-        if not self.line_items or self.kind == "statement":
-            # No list is stored for it to describe.
+        if not self.line_items:
+            # Nothing for it to describe. A kind can drop the list too, but
+            # which kind is only known when it is written.
             self.field_confidence.line_items = None
 
     def item_set(self, kind: Kind | None = None) -> ItemSet:
@@ -889,6 +891,9 @@ def receipt_values(metadata: ReceiptMetadata) -> dict[str, Any]:
     }
     for name, value in metadata.field_confidence.model_dump().items():
         values[f"field_confidence.{name}"] = value
+    if not values["line_items"].items:
+        # There is no list for it to describe.
+        values["field_confidence.line_items"] = None
     return values
 
 

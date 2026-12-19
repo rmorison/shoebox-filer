@@ -202,6 +202,8 @@ class TestCleaning:
             "12,49",
             "1.234,56",
             "1,23,456",
+            "0,500",
+            "99\u00a2",
             # Raised cents, a space or a currency sign between two numbers.
             "$12 49",
             "12$49",
@@ -299,8 +301,15 @@ class TestMetadata:
         sure = {**fc, "line_items": 0.9}
         empty = _meta(line_items=[], field_confidence=sure)
         assert empty.field_confidence.line_items is None
+        # What counts is the kind the receipt keeps, not the one read.
         statement = _meta(kind="statement", line_items=[_BOLTS], field_confidence=sure)
-        assert statement.field_confidence.line_items is None
+        kept = _plan(
+            statement,
+            ItemSet(None),
+            overwrite=False,
+            receipt=_receipt(kind="purchase", manual_fields=["kind"]),
+        )
+        assert kept["field_confidence.line_items"] == (None, 0.9)
         # A hand-edited kind can drop the list too.
         meta = _meta(line_items=[_BOLTS], field_confidence=sure)
         changes = _plan(

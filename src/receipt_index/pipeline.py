@@ -478,6 +478,7 @@ def _insert_receipt(
 
     Doesn't commit.
     """
+    values = receipt_values(metadata)
     receipt = insert_receipt(
         conn,
         source_id=raw.source_id,
@@ -490,7 +491,11 @@ def _insert_receipt(
         receipt_date=metadata.date,
         description=metadata.description,
         confidence=metadata.confidence,
-        field_confidence=metadata.field_confidence.model_dump(exclude_none=True),
+        field_confidence={
+            name: value
+            for name in type(metadata.field_confidence).model_fields
+            if (value := values[f"field_confidence.{name}"]) is not None
+        },
         order_number=metadata.order_number,
         payment_method=metadata.payment.method if metadata.payment else None,
         payment_last4=metadata.payment.last4 if metadata.payment else None,
@@ -503,7 +508,7 @@ def _insert_receipt(
         file_name=raw.file_name,
         commit=False,
     )
-    replace_line_items(conn, receipt.id, metadata.item_set())
+    replace_line_items(conn, receipt.id, values["line_items"])
     return receipt
 
 

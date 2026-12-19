@@ -929,7 +929,9 @@ To go back to the release before it, in this order:
 
 1. Stop `ingest` and `scheduler`, with the idle check, as above. The new release fails on the old schema.
 2. Still on the release you are leaving, which has the migration's down file, take the receipt directory to version 24: `goto 24`, as [8.7](#87-recording-renditions-after-the-provenance-schema) shows. This drops every stored item.
-3. Check out the previous release, `build`, then `up -d`.
+3. Check out the previous release, `build`, then `up -d`. Where the scheduler must stay off, start the stack as [8.6](#86-with-the-scheduler-stopped) says instead, and skip the idle check in step 1.
+
+To upgrade again later, run `git switch main` first, then 8.1 from the start. Its first check prints `DETACHED` until you do; the routes in 8.9 are for a cutover rollback, not this one.
 
 The extraction history keeps what each run read, but upgrading again doesn't put the items back. Those receipts also count as up to date, since the history says they were read with this prompt, so only `reextract --force` reads them again.
 
