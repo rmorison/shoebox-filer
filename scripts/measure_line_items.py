@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import logging
+import math
 import sys
 import warnings
 from dataclasses import dataclass
@@ -48,7 +49,9 @@ DEFAULT_MODEL = "claude-haiku-5-5"
 ORDINARY_MAX_OUTPUT = 5_000  # the 6-item receipt: half the limit
 LONGEST_MAX_OUTPUT = 8_000  # the 100-item receipt
 # Slower than this, a reading that uses the whole limit outlasts the timeout.
-MIN_TOKENS_PER_SECOND = EXTRACTION_OUTPUT_TOKENS / LLM_REQUEST_TIMEOUT_SECONDS
+MIN_TOKENS_PER_SECOND = math.ceil(
+    EXTRACTION_OUTPUT_TOKENS / LLM_REQUEST_TIMEOUT_SECONDS
+)
 
 
 @dataclass(frozen=True)
@@ -218,8 +221,9 @@ def checks(results: list[Measured]) -> list[tuple[str, bool]]:
         # Judged on a long answer: in a short one, the wait for the first
         # token is most of the time.
         (
-            f"100 items: {hundred.speed:.0f} tokens a second, at least"
-            f" {MIN_TOKENS_PER_SECOND:.0f}",
+            # Rounded down, so a speed that fails never prints as the limit.
+            f"100 items: {math.floor(hundred.speed * 10) / 10} tokens a second,"
+            f" at least {MIN_TOKENS_PER_SECOND}",
             hundred.speed >= MIN_TOKENS_PER_SECOND,
         ),
         (

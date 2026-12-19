@@ -148,7 +148,8 @@ def _measured(name: str, output_tokens: int, seconds: float, calls: int = 1) -> 
         ((5_001, 10.0), (8_000, 100.0), [False, True, True, True]),
         ((900, 10.0), (8_001, 100.0), [True, False, True, True]),
         ((900, 10.0), (6_000, 100.0, 2), [True, False, True, True]),
-        ((900, 10.0), (5_500, 100.0), [True, True, False, True]),
+        ((900, 10.0), (5_580, 100.0), [True, True, False, True]),
+        ((900, 10.0), (5_600, 100.0), [True, True, True, True]),
     ],
 )
 def test_the_plans_limits(
@@ -192,3 +193,9 @@ def test_no_key_reads_nothing(
     monkeypatch.setattr("getpass.getpass", lambda _: "  ")
     assert script.main([]) == 1
     assert stub_api.requests == []
+
+
+def test_a_failing_speed_never_prints_as_the_limit() -> None:
+    results = [_measured("6 items", 900, 10.0), _measured("100 items", 5_596, 100.0)]
+    text, passed = script.checks(results)[2]
+    assert (text, passed) == ("100 items: 55.9 tokens a second, at least 56", False)

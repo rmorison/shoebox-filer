@@ -522,6 +522,11 @@ A later change of kind leaves the stored items as they are.
 | Some, `incomplete` | Items | Kept | Replaced, if different |
 | Some | No items | Kept | Kept: an empty result never clears |
 
+Only stored rows, and a `complete` list, are protected:
+
+- With no rows stored, the latest run's state is written. A receipt marked `none` can become `incomplete` when a later run lists nothing and doesn't say the list is complete. No item is lost, and `incomplete` is the cautious answer.
+- Under `--overwrite`, an `incomplete` list can be replaced by a shorter `incomplete` one. Neither is known to be better, and the old one is kept in the history.
+
 Writing a set always updates the `receipts` row, so `updated_at` moves with the items.
 
 **The history can differ from the table, on purpose.** `extractions.output` holds the items as read and cleaned, before the two rules above. `extractions.replaced` holds the old set exactly as it was stored, state and rows, so that is what undoing a run by hand uses.
