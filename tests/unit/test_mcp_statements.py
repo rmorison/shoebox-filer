@@ -51,6 +51,9 @@ _NON_ASCII = _GROUPED.translate(
         "0123456789", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"
     )
 )
+# A log time whose microseconds hold _GROUPED's first group, as a real clock's
+# do now and then.
+_COLLIDING_TIME = datetime(2027, 2, 3, 4, 5, 6, 492900, tzinfo=UTC)
 
 
 def _revision(**overrides: Any) -> dict[str, Any]:
@@ -441,6 +444,29 @@ def _assert_withheld(result: CallToolResult, log_path: Path, field: str) -> None
     assert withheld.count == 1
 
 
+@pytest.fixture()
+def colliding_clock() -> Iterator[None]:
+    """Stamp the statement tools' access log entries with ``_COLLIDING_TIME``.
+
+    ``get_receipt_file`` builds its entry in ``mcp_server``, on its own clock.
+    """
+    with patch("receipt_index.access_log.datetime", wraps=datetime) as clock:
+        clock.now.return_value = _COLLIDING_TIME
+        yield
+
+
+def _log_text_without_time(log_path: Path) -> str:
+    """The one-entry raw log under ``colliding_clock``, less its timestamp.
+
+    Only that exact, known time is cut, so a planted value anywhere else in
+    the line stays in the text, and one in the timestamp fails here.
+    """
+    stamp = f'"ts": "{_COLLIDING_TIME.isoformat()}"'
+    text = log_path.read_text()
+    assert [line.count(stamp) for line in text.splitlines()] == [1]
+    return text.replace(stamp, "")
+
+
 def _assert_no_text(result: CallToolResult, text: str) -> None:
     out = json.dumps(result.model_dump(mode="json"))
     digits = re.sub(
@@ -630,6 +656,7 @@ def test_stored_totals_come_back_as_contract_money(
         ("column_totals", "debits"),
     ],
 )
+@pytest.mark.usefixtures("colliding_clock")
 def test_a_stored_total_that_is_not_contract_money_is_withheld(
     repo: MagicMock, log_path: Path, value: object, where: str, field: str
 ) -> None:
@@ -642,7 +669,7 @@ def test_a_stored_total_that_is_not_contract_money_is_withheld(
     result = _call(log_path, "get_statement", {"statement_id": str(_STATEMENT)})
     _assert_withheld(result, log_path, f"accounts[1].{where}[0].{field}")
     assert "4929" not in json.dumps(result.model_dump(mode="json"))
-    assert "4929" not in log_path.read_text()
+    assert "4929" not in _log_text_without_time(log_path)
 
 
 @pytest.mark.parametrize("section", [12, 1.5, True, {"a": "b"}, ["fees"]])
