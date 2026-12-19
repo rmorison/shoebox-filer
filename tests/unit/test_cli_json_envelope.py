@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 # The one field MCP receipts carry that the CLI's don't: the PDF's host path
 # and whether it exists, which needs the store opened.
 _MCP_ONLY_RECEIPT_FIELDS = {"file"}
+# The one field the CLI's receipts carry that a search page's don't: 200
+# receipts of 100 items are too many for one page, so get_receipt has them.
+_CLI_ONLY_RECEIPT_FIELDS = {"line_items"}
 # The one envelope field only the MCP tool carries: the receipt read
 # contract's version. The CLI's JSON isn't under that contract.
 _MCP_ONLY_ENVELOPE_FIELDS = {"contract_version"}
@@ -100,7 +103,11 @@ class TestDriftFromMcp:
         data = _json(config_file, "search", *paging)
         assert set(data) == set(SearchResult.model_fields) - _MCP_ONLY_ENVELOPE_FIELDS
         for item in data["receipts"]:
-            assert set(item) == set(ReceiptOut.model_fields) - _MCP_ONLY_RECEIPT_FIELDS
+            assert (
+                set(item) - _CLI_ONLY_RECEIPT_FIELDS
+                == set(ReceiptOut.model_fields) - _MCP_ONLY_RECEIPT_FIELDS
+            )
+            assert set(item) >= _CLI_ONLY_RECEIPT_FIELDS
 
     @pytest.mark.usefixtures("search_page")
     def test_search_page_round_trips_through_search_result(
@@ -117,6 +124,7 @@ class TestDriftFromMcp:
         del dumped["contract_version"]
         for r in dumped["receipts"]:
             del r["file"]
+            r["line_items"] = []
         assert dumped == data
 
     @pytest.mark.usefixtures("failures_page")

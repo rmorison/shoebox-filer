@@ -541,7 +541,7 @@ Writing a set always updates the `receipts` row, so `updated_at` moves with the 
 
 **Known limit: a second copy's items are dropped.** When an item joins an existing receipt as a duplicate, nothing extracted from it is applied, its items included. So when an email that lists no items arrives first and a scan that does is joined to it, the receipt has no items, and its state describes the copy it was read from. To recover them, `unlink` the scan's provenance record, which reads it again into a receipt of its own, then `link` the email's record to that receipt. Between the two steps the purchase counts twice in totals, and the second is refused if the email's receipt has hand edits. Merging two receipts moves no items: each keeps its own.
 
-Still to be built: search by `--sku` (exact) and `--item` (substring over line-item descriptions), and the items in `show` and JSON output.
+**Reading them.** `search --sku` matches a SKU exactly and `--item` a part of a description in any case; given both, one item must match both. `show` and the JSON of `show` and `search` list the items beside `line_items_state`. The MCP `get_receipt` lists them too. `search_receipts` gives the state only, since a page of 200 receipts could hold 20,000 items, and so does the JSON of `edit`, `refund` and `duplicates`.
 
 ### 6. Refunds and returns
 

@@ -9,7 +9,7 @@ Listed in no particular order.
 1. **Document extraction, without classification.** Read card, bank and loan statements, extract their accounts, lines and printed figures, check them against the statement's own totals, keep the originals, and serve the result to the ledger, a separate project. Matching lines to receipts and payments, classifying them and reconciling the books belong to the ledger, not here. Use cases are below.
 2. **Extraction quality, measured.**
    - An evaluation set of synthetic and anonymized receipts with expected fields, scored for each prompt version together with its cost, so that a prompt change and any back-catalogue re-extraction are decided on numbers.
-   - The rest of the receipt data model: line items, full-text search, tags and external links.
+   - The rest of the receipt data model: full-text search, tags and external links.
    - Pending extraction improvements: invoices versus payments, the issuing agency as the vendor, and an in-store purchase's transaction number as its order number.
 3. **The assistant as a working user.**
    - MCP over HTTP with authentication.

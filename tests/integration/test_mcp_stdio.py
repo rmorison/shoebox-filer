@@ -22,6 +22,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 import anyio
 import psycopg
@@ -38,7 +39,12 @@ from receipt_index.mcp_server import (
     check_read_only_role,
     startup_check,
 )
-from receipt_index.repository import insert_ingest_log, insert_receipt
+from receipt_index.models import ItemSet, LineItem
+from receipt_index.repository import (
+    insert_ingest_log,
+    insert_receipt,
+    replace_line_items,
+)
 
 from .ports import dsn
 
@@ -68,10 +74,10 @@ _HISTORY_WRITER = "receipt_index_mcp_test_history_writer"
 _CURSOR_WRITER = "receipt_index_mcp_test_cursor_writer"
 
 _CLI = str(Path(sys.executable).parent / "receipt-index")
-# What migrations 000002 and 000024 let the read role SELECT: the tables the
+# What migrations 000002, 000024 and 000025 let the read role SELECT: the tables the
 # startup check requires.
 _READ_TABLES = (
-    "receipt.receipts, receipt.ingest_log, receipt.statements, "
+    "receipt.receipts, receipt.line_items, receipt.ingest_log, receipt.statements, "
     "receipt.statement_revisions, receipt.statement_accounts, "
     "receipt.statement_lines"
 )
@@ -98,7 +104,7 @@ def _ensure_login_role(conn: psycopg.Connection[dict[str, Any]], role: str) -> N
 
 @pytest.fixture()
 def roles(pg_conn: psycopg.Connection[dict[str, Any]]) -> None:
-    """Login roles with the grants migrations 000002/000004/000024 give,
+    """Login roles with the grants migrations 000002/000004/000024/000025 give,
     plus one that holds only a column-level INSERT."""
     for role in (
         _READ_ROLE,
@@ -580,6 +586,17 @@ def test_the_receipt_read_contract_over_stdio(
         " WHERE id = %s",
         (seeded[0],),
     )
+    items = (
+        LineItem(
+            description="Hex bolts",
+            quantity=Decimal("2"),
+            unit_price=Decimal("0.0125"),
+            line_total=Decimal("0.03"),
+            sku="HB-M8",
+        ),
+        LineItem(description="Loyalty discount", line_total=Decimal("-2.5")),
+    )
+    replace_line_items(pg_conn, UUID(seeded[0]), ItemSet("incomplete", items))
     pg_conn.commit()
     missing = "019572a0-0000-7000-8000-0000000000ff"
 
@@ -589,6 +606,7 @@ def test_the_receipt_read_contract_over_stdio(
         ) as c:
             return {
                 "one": await c.call_tool("get_receipt", {"receipt_id": seeded[0]}),
+                "unread": await c.call_tool("get_receipt", {"receipt_id": seeded[1]}),
                 "page": await c.call_tool("search_receipts", {"limit": 1}),
                 "missing": await c.call_tool("get_receipt", {"receipt_id": missing}),
                 "bad": await c.call_tool("search_receipts", {"last4": "12"}),
@@ -609,9 +627,34 @@ def test_the_receipt_read_contract_over_stdio(
     assert one["receipt_date"] == "2025-06-20"
     assert json.loads(out["one"].content[0].text) == one  # type: ignore[union-attr]
 
+    assert one["line_items_state"] == "incomplete"
+    assert one["line_items"] == [
+        {
+            "position": 1,
+            "description": "Hex bolts",
+            "quantity": "2.000",
+            "unit_price": "0.0125",
+            "line_total": "0.03",
+            "sku": "HB-M8",
+        },
+        {
+            "position": 2,
+            "description": "Loyalty discount",
+            "quantity": None,
+            "unit_price": None,
+            "line_total": "-2.50",
+            "sku": None,
+        },
+    ]
+    unread = out["unread"].structured_content
+    assert unread is not None
+    assert (unread["line_items_state"], unread["line_items"]) == (None, [])
+
     page = out["page"].structured_content
     assert page is not None
     assert page["contract_version"] == 1
+    states = {r["id"]: r["line_items_state"] for r in page["receipts"]}
+    assert states == {seeded[0]: "incomplete"}
     assert page["next_offset"] == 1
 
     assert out["missing"].is_error is True

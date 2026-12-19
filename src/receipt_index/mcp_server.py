@@ -65,6 +65,7 @@ from receipt_index.access_log import (
 from receipt_index.db import get_connection
 from receipt_index.models import (  # noqa: TC001 (pydantic resolves them)
     Kind,
+    LineItemsState,
     ProvenanceSummary,
 )
 from receipt_index.paging import next_offset, page_envelope
@@ -96,7 +97,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
-    from receipt_index.models import IngestLogEntry, Receipt
+    from receipt_index.models import IngestLogEntry, Receipt, StoredLineItem
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +139,9 @@ or statement may still count as spend: say a total over older receipts is
 provisional. order_number and the payment
 fields (payment_method, payment_last4, payer) are as printed on the receipt,
 and null when it doesn't show them; payment_last4 is only ever the last four
-digits.
+digits. get_receipt lists a receipt's line_items as printed;
+line_items_state, in both tools, says whether that list is complete: split an
+order by its items only when it is, and remember tax and shipping aren't items.
 search_receipts and get_receipt follow the receipt read contract
 (contract_version is in each result); a refusal from either starts with a
 code (not_found, invalid_id, invalid_argument), then ': ' and a message.
@@ -329,6 +332,15 @@ class ReceiptOut(BaseModel):
     file_name: str | None
     created_at: datetime
     updated_at: datetime
+    line_items_state: LineItemsState | None = Field(
+        default=None,
+        description=(
+            "What the receipt's stored list of items means: 'complete' (every "
+            "item it lists), 'incomplete' (items or prices are missing), 'none' "
+            "(it lists no items), or null (never read for items). get_receipt "
+            "returns the items."
+        ),
+    )
     file: FileRef
 
 
@@ -338,13 +350,40 @@ _CONTRACT_VERSION_DESCRIPTION: Final = (
 )
 
 
+class LineItemOut(BaseModel):
+    """One item a receipt lists, as printed. Amounts are in its currency."""
+
+    position: int = Field(description="Its place on the document, from 1.")
+    description: str
+    quantity: str | None = Field(
+        description="Three decimals, above zero; null when none was read."
+    )
+    unit_price: str | None = Field(
+        description="Four decimals, may be negative; null when none was read."
+    )
+    line_total: str | None = Field(
+        description=(
+            "Two decimals; negative for a discount. On a refund or credit, "
+            "returned items are positive. Null when none was read."
+        )
+    )
+    sku: str | None
+
+
 class ReceiptResult(ReceiptOut):
     """A receipt's metadata, as ``receipt-index show --output json`` gives it."""
 
     # get_receipt's output schema keeps the title and description it had
-    # when it was ReceiptOut's: only the field below is added.
+    # when it was ReceiptOut's: only the fields below are added.
     model_config = ConfigDict(title="ReceiptOut")
 
+    line_items: list[LineItemOut] = Field(
+        description=(
+            "The receipt's stored items, in document order; line_items_state "
+            "says what an empty or partial list means. They needn't add up to "
+            "amount or paid_amount: tax, shipping and tips aren't items."
+        )
+    )
     contract_version: int = Field(description=_CONTRACT_VERSION_DESCRIPTION)
 
 
@@ -470,6 +509,7 @@ class RoleCheckError(Exception):
 
 _TABLES = (
     "receipt.receipts",
+    "receipt.line_items",
     "receipt.ingest_log",
     "receipt.statements",
     "receipt.statement_revisions",
@@ -919,6 +959,12 @@ def build_server(
         data["net_paid"] = _decimal_str(r.net_paid)
         return ReceiptOut(**data, file=file_ref(r.pdf_path))
 
+    def item_out(i: StoredLineItem) -> LineItemOut:
+        data = i.model_dump()
+        for name in ("quantity", "unit_price", "line_total"):
+            data[name] = _decimal_str(data[name])
+        return LineItemOut(**data)
+
     def failure_out(f: IngestLogEntry) -> FailureOut:
         data = f.model_dump()
         data["amount"] = _decimal_str(f.amount)
@@ -1027,12 +1073,14 @@ def build_server(
     def get_receipt(
         receipt_id: Annotated[str, Field(description="Receipt UUID.")],
     ) -> Annotated[CallToolResult, ReceiptResult]:
-        """Get one receipt's metadata and file reference by ID."""
+        """Get one receipt's metadata, line items and file reference by ID."""
         uid = _parse_uuid(receipt_id)
         with snapshot() as conn:
             receipt = repository.get_receipt_by_id(conn, uid)
             if receipt is not None:
-                (receipt,) = repository.with_provenance(conn, [receipt])
+                (receipt,) = repository.with_line_items(
+                    conn, repository.with_provenance(conn, [receipt])
+                )
         if receipt is None:
             # The canonical form: UUID() accepts padded input (any number of
             # hyphens, braces, a urn: prefix), which must not be echoed back.
@@ -1041,7 +1089,11 @@ def build_server(
             raise ReceiptContractError(NOT_FOUND, f"Receipt not found: {uid}")
         out = receipt_out(receipt)
         return _receipt_result(
-            ReceiptResult(**out.model_dump(), contract_version=RECEIPT_CONTRACT_VERSION)
+            ReceiptResult(
+                **out.model_dump(),
+                line_items=[item_out(i) for i in receipt.line_items],
+                contract_version=RECEIPT_CONTRACT_VERSION,
+            )
         )
 
     @server.tool(annotations=_READ_ONLY_TOOL)

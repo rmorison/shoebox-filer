@@ -8,7 +8,8 @@
 - Each refusal starts with its code; not-found keeps the text from before
   the contract after it.
 - The golden: both tools' full output for one receipt, which is the output
-  from before the contract plus ``contract_version`` and nothing else.
+  from before the contract plus ``contract_version``, ``line_items_state``
+  and, for ``get_receipt``, ``line_items``.
 """
 
 from __future__ import annotations
@@ -25,7 +26,8 @@ import pydantic_core
 import pytest
 from mcp import Client
 
-from receipt_index.mcp_server import ReceiptOut, SearchResult
+from receipt_index.mcp_server import LineItemOut, ReceiptOut, SearchResult
+from receipt_index.models import ReceiptWithItems, StoredLineItem
 from receipt_index.receipt_contract import (
     ERROR_CODES,
     RECEIPT_CONTRACT_VERSION,
@@ -197,16 +199,21 @@ class TestAdvertisedSchema:
         described = schemas[tool]["properties"]["contract_version"]["description"]
         assert f"version ({RECEIPT_CONTRACT_VERSION})" in described
 
-    def test_get_receipt_adds_only_the_version_to_its_old_schema(
+    def test_get_receipt_adds_only_the_version_and_items_to_its_old_schema(
         self, schemas: dict[str, dict[str, Any]]
     ) -> None:
         # Before the contract get_receipt advertised ReceiptOut's schema,
         # title and description included.
         schema = dict(schemas["get_receipt"])
         props = dict(schema["properties"])
-        del props["contract_version"]
+        added = ("line_items", "contract_version")
+        for field in added:
+            del props[field]
         schema["properties"] = props
-        schema["required"] = [f for f in schema["required"] if f != "contract_version"]
+        schema["required"] = [f for f in schema["required"] if f not in added]
+        schema["$defs"] = {
+            k: v for k, v in schema["$defs"].items() if k != "LineItemOut"
+        }
         assert schema == ReceiptOut.model_json_schema()
 
     def test_get_receipt_requires_the_version(
@@ -243,13 +250,64 @@ def store(tmp_path: Path) -> tuple[Path, Path]:
     return root, tmp_path / "mcp-access.jsonl"
 
 
+# As the columns give them: NUMERIC(12,3), (14,4) and (12,2).
+_ITEMS = [
+    StoredLineItem(
+        position=1,
+        description="Hex bolts M8 x 40mm, pack of 50",
+        quantity=Decimal("2.000"),
+        unit_price=Decimal("12.4900"),
+        line_total=Decimal("24.98"),
+        sku="HB-M8-40-50",
+    ),
+    StoredLineItem(
+        position=2,
+        description="Wood glue 500 ml",
+        quantity=Decimal("1.000"),
+        unit_price=None,
+        line_total=Decimal("9.00"),
+        sku=None,
+    ),
+    StoredLineItem(
+        position=3,
+        description="Loyalty discount",
+        quantity=None,
+        unit_price=None,
+        line_total=Decimal("-2.50"),
+        sku=None,
+    ),
+]
+
+# The stable fields' values from before line items were served.
+_BEFORE_ITEMS = {
+    "id": "019572a0-0000-7000-8000-000000000001",
+    "vendor": "Café Ünïcode Parking",
+    "amount": "42.99",
+    "paid_amount": "40.00",
+    "effective_amount": "40.00",
+    "currency": "USD",
+    "receipt_date": "2025-06-15",
+    "payment_last4": "1234",
+    "kind": "purchase",
+    "merged_into_id": None,
+}
+
+
+class _ReceiptAndItems(ReceiptOut):
+    """get_receipt's result without its version."""
+
+    line_items: list[LineItemOut]
+
+
 @pytest.fixture()
 def db() -> Iterator[MagicMock]:
-    """One receipt, with a non-ASCII vendor, behind every repository read."""
+    """One receipt, with a non-ASCII vendor and three items, behind every
+    repository read."""
     receipt = _receipt(
         vendor="Café Ünïcode Parking",
         paid_amount=Decimal("40.00"),
         payment_last4="1234",
+        line_items_state="complete",
     )
     conn = MagicMock()
     conn.__enter__.return_value = conn
@@ -259,6 +317,13 @@ def db() -> Iterator[MagicMock]:
             "receipt_index.repository.get_receipt_by_id", return_value=receipt
         ) as get,
         patch("receipt_index.repository.with_provenance", side_effect=lambda c, rs: rs),
+        patch(
+            "receipt_index.repository.with_line_items",
+            side_effect=lambda c, rs: [
+                ReceiptWithItems.model_validate({**dict(r), "line_items": _ITEMS})
+                for r in rs
+            ],
+        ),
         patch("receipt_index.repository.count_receipts", return_value=1),
         patch("receipt_index.repository.search_receipts", return_value=[receipt]),
     ):
@@ -294,6 +359,27 @@ class TestResults:
         assert structured == golden["structured"]
         assert structured["contract_version"] == RECEIPT_CONTRACT_VERSION
 
+    @pytest.mark.usefixtures("db")
+    def test_items_changed_no_field_already_served(
+        self, store: tuple[Path, Path]
+    ) -> None:
+        one = _call(
+            _server(*store), "get_receipt", {"receipt_id": str(_BEFORE_ITEMS["id"])}
+        ).structured_content
+        page = _call(_server(*store), "search_receipts", {}).structured_content
+        assert one is not None
+        assert page is not None
+        for found in (one, page["receipts"][0]):
+            assert {f: found[f] for f in _BEFORE_ITEMS} == _BEFORE_ITEMS
+
+    @pytest.mark.usefixtures("db")
+    def test_only_get_receipt_returns_the_items(self, store: tuple[Path, Path]) -> None:
+        # 200 receipts of 100 items are too many rows for one page.
+        page = _call(_server(*store), "search_receipts", {}).structured_content
+        assert page is not None
+        assert page["receipts"][0]["line_items_state"] == "complete"
+        assert "line_items" not in page["receipts"][0]
+
 
 class TestBuiltAsTheSdkBuildsIt:
     """The result is what the SDK made from the bare model, plus the version.
@@ -312,7 +398,7 @@ class TestBuiltAsTheSdkBuildsIt:
             (
                 "get_receipt",
                 {"receipt_id": "019572a0-0000-7000-8000-000000000001"},
-                ReceiptOut,
+                _ReceiptAndItems,
                 ',\n  "contract_version": 1',
             ),
             ("search_receipts", {}, SearchResult, '\n  "contract_version": 1,'),
@@ -345,7 +431,7 @@ class TestBuiltAsTheSdkBuildsIt:
             ).decode()
         else:
             bare_text = pydantic_core.to_json(
-                ReceiptOut.model_validate(structured), fallback=str, indent=2
+                model.model_validate(structured), fallback=str, indent=2
             ).decode()
         assert _text(result).count(line) == 1
         assert _text(result).replace(line, "") == bare_text

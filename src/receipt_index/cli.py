@@ -32,7 +32,12 @@ if TYPE_CHECKING:
     from receipt_index.adapters.base import SourceAdapter
     from receipt_index.config import SourceConfig
     from receipt_index.duplicates import Actor, CandidateStatus
-    from receipt_index.models import IngestLogEntry, Receipt, ReceiptEvent
+    from receipt_index.models import (
+        IngestLogEntry,
+        Receipt,
+        ReceiptEvent,
+        ReceiptWithItems,
+    )
     from receipt_index.requeue import OrphanReport, RequeueOutcome
     from receipt_index.statements import StatementAgents
 
@@ -583,6 +588,21 @@ def _last4_filter(
     ),
 )
 @click.option(
+    "--item",
+    callback=_text_filter,
+    default=None,
+    help=(
+        "Only receipts with an item whose description contains this (any "
+        "case). With --sku, the same item must match both."
+    ),
+)
+@click.option(
+    "--sku",
+    callback=_text_filter,
+    default=None,
+    help="Only receipts with an item of this SKU (exact).",
+)
+@click.option(
     "--include-merged",
     is_flag=True,
     help=(
@@ -624,6 +644,8 @@ def search(
     last4: str | None,
     payer: str | None,
     kinds: tuple[str, ...],
+    item: str | None,
+    sku: str | None,
     include_merged: bool,
     limit: int | None,
     offset: int | None,
@@ -639,6 +661,9 @@ def search(
     signed_amount is the net spend (a refund or credit counts against it, a
     statement not at all). A purchase also gives refunded and net_paid.
 
+    --item and --sku find receipts by the items they list. JSON output lists
+    each receipt's line_items, and line_items_state says what the list means.
+
     --limit and --offset page the same order the MCP search_receipts tool
     does. JSON output is the same page envelope as that tool's: {receipts,
     total, limit, offset, next_offset}, with limit and next_offset null
@@ -653,6 +678,7 @@ def search(
         count_ingest_failures,
         count_receipts,
         search_receipts,
+        with_line_items,
         with_provenance,
     )
 
@@ -691,6 +717,8 @@ def search(
         "last4": last4,
         "payer": payer,
         "kinds": list(kinds) or None,
+        "item": item,
+        "sku": sku,
         "include_merged": include_merged,
     }
     paged = limit is not None or offset is not None
@@ -707,6 +735,8 @@ def search(
         results = with_provenance(
             conn, search_receipts(conn, **filters, limit=limit, offset=offset)
         )
+        if output_format == "json":
+            results = [*with_line_items(conn, results)]
         # Items with no receipt to search: counted for the text output only,
         # so the JSON matches the MCP envelope.
         link_only = (
@@ -749,6 +779,41 @@ def _payment_line(receipt: Receipt) -> str | None:
     if receipt.payer:
         parts.append(f"({receipt.payer})" if parts else receipt.payer)
     return " ".join(parts) or None
+
+
+def _item_lines(receipt: ReceiptWithItems) -> list[str]:
+    """`show`'s lines for the stored items, and for what the list means."""
+    items, state = receipt.line_items, receipt.line_items_state
+    if not items:
+        meaning = {
+            "none": "none listed",
+            "incomplete": "none stored, but the receipt may list some",
+        }.get(state or "", "not read")
+        return [f"Items:        {meaning}"]
+    note = "" if state == "complete" else " (incomplete: some items or prices missing)"
+    lines = [f"Items:        {len(items)}{note}"]
+    for item in items:
+        details = [
+            f"{label} {_plain(value, places)}"
+            for label, value, places in (
+                ("qty", item.quantity, 0),
+                ("each", item.unit_price, 2),
+                ("total", item.line_total, 2),
+            )
+            if value is not None
+        ]
+        if item.sku is not None:
+            details.append(f"SKU {item.sku}")
+        text = f"  {item.position}. {item.description}"
+        lines.append(f"{text}: {', '.join(details)}" if details else text)
+    return lines
+
+
+def _plain(value: Decimal, places: int) -> str:
+    """``value`` without trailing zeros past ``places`` decimals."""
+    whole, _, decimals = f"{value:f}".partition(".")
+    decimals = decimals.rstrip("0").ljust(places, "0")
+    return f"{whole}.{decimals}" if decimals else whole
 
 
 def _duplicate_note(r: Receipt) -> str:
@@ -1223,7 +1288,11 @@ def show(ctx: click.Context, receipt_id: str, output_format: str) -> None:
     """Show details for a specific receipt."""
     from receipt_index.db import get_connection
     from receipt_index.duplicates import merged_into_this
-    from receipt_index.repository import get_receipt_by_id, with_provenance
+    from receipt_index.repository import (
+        get_receipt_by_id,
+        with_line_items,
+        with_provenance,
+    )
     from receipt_index.store import rendition_ref
 
     config = _load_config_or_exit(ctx)
@@ -1240,7 +1309,7 @@ def show(ctx: click.Context, receipt_id: str, output_format: str) -> None:
     with get_connection(config.database.url) as conn:
         receipt = get_receipt_by_id(conn, uid)
         if receipt is not None:
-            (receipt,) = with_provenance(conn, [receipt])
+            (receipt,) = with_line_items(conn, with_provenance(conn, [receipt]))
             merged_here = merged_into_this(conn, receipt.id)
 
     if receipt is None:
@@ -1292,6 +1361,8 @@ def show(ctx: click.Context, receipt_id: str, output_format: str) -> None:
         payment = _payment_line(receipt)
         if payment:
             click.echo(f"Payment:      {payment}")
+        for line in _item_lines(receipt):
+            click.echo(line)
         click.echo(f"Confidence:   {receipt.confidence}")
         if receipt.field_confidence:
             fields = ", ".join(

@@ -71,6 +71,23 @@ A refund can be linked to the purchase it returns money for. Its `refund_of` is 
 
 Each is `null` when the receipt doesn't show it, and on receipts extracted before these fields were added, until they are [re-extracted](#reextract).
 
+### Line items
+
+A receipt's `line_items` are the items it lists, in the order printed: `position` (from 1), `description`, `quantity`, `unit_price`, `line_total` and `sku`. Each figure is as printed, never worked out from the others, and `null` when the receipt doesn't show it or it couldn't be read.
+
+`line_items_state` says what the stored list means:
+
+| State | Meaning |
+|---|---|
+| `complete` | Every item the receipt lists is stored, as far as the extraction can tell |
+| `incomplete` | The receipt has items, or printed item prices, that aren't stored. The list can be empty |
+| `none` | The receipt lists no items |
+| `null` | The receipt was never read for items. [Re-extract](#reextract) it to read them |
+
+Split an order by its items only when the state is `complete`. Even then they needn't add up to `amount` or `paid_amount`, because tax, shipping and tips aren't items. A discount on its own line is an item with a negative `line_total`. On a refund or credit, returned items are positive, as its amounts are. A `statement` is read as having no items.
+
+When an incoming email or scan joins an existing receipt as a [duplicate](#duplicates), the items it lists aren't added: the receipt keeps the list, and the state, of the copy it was read from.
+
 ---
 
 ## ingest
@@ -277,12 +294,16 @@ uv run receipt-index search [OPTIONS]
 | `--last4 NNNN` | Filter by the payment card's or account's last four digits (exactly four digits) |
 | `--payer TEXT` | Filter by payer name (case-insensitive substring match) |
 | `--kind KIND` | Only receipts of this [kind](#kinds-and-totals): `purchase`, `refund`, `credit` or `statement`. Repeatable. Default: every kind |
+| `--item TEXT` | Only receipts with a [line item](#line-items) whose description contains this (case-insensitive) |
+| `--sku TEXT` | Only receipts with a line item of this SKU (exact match, case included). With `--item`, the same item must match both |
 | `--include-merged` | Also list receipts merged into another as [duplicates](#merged-receipts). Leave it off for totals, so a duplicate counts once. The text table's Note column marks a merged receipt `merged`, and one with an open suspected-duplicate pair `dup?` |
 | `--limit N` | Print at most N receipts (1 or more). Default: every match |
 | `--offset N` | Skip the first N matches (0 or more). Default: 0 |
 | `--output text\|json` | Output format (default: `text`) |
 
 Note: `--amount` cannot be combined with `--amount-min`/`--amount-max`.
+
+`--item` and `--sku` find only receipts whose items are stored, so a receipt that was never read for items, or whose list is incomplete, can be missed.
 
 Results are ordered by date (newest first), then vendor name. With `--needs-review` they are ordered by paid-amount confidence, lowest first, with receipts that have none first of all. Ties are broken by ID, so the order is the same on every run.
 
@@ -317,6 +338,10 @@ uv run receipt-index search --order-number 123-4567890
 # Purchases only: leave out refunds, credits and statements
 uv run receipt-index search --kind purchase --date-from 2026-01-01
 
+# Receipts that list an item, by its description or its SKU
+uv run receipt-index search --item "hex bolts"
+uv run receipt-index search --sku HB-M8-40-50
+
 # The five newest receipts, then the next five
 uv run receipt-index search --limit 5
 uv run receipt-index search --limit 5 --offset 5
@@ -349,7 +374,7 @@ Use `--output json` for machine-readable output. It is the same page envelope as
 - `offset`: the `--offset` given, or `0`.
 - `next_offset`: the `--offset` for the next page, or `null` when this page is the last. It is always `null` without `--limit`, since the page then runs to the end.
 
-The total and the page are read from one snapshot, so they agree. Each receipt carries the same fields as an MCP receipt, except `file` (the PDF's path on the server and whether it exists), which only the MCP tool gives.
+The total and the page are read from one snapshot, so they agree. Each receipt carries the same fields as an MCP receipt, except `file` (the PDF's path on the server and whether it exists), which only the MCP tool gives. Each also lists its [`line_items`](#line-items), which the MCP tool leaves to `get_receipt`.
 
 Each receipt also lists its source items as `provenance` (primary first; more than one means [duplicates](#duplicates) were linked to it), the receipts it may duplicate as `suspected_duplicate_of` (open pairs; check them before counting both in a total), and `merged_into_id` and `merged_at`, set only on a [merged receipt](#merged-receipts) that `--include-merged` brings back.
 
@@ -380,6 +405,11 @@ To read every page, start at `--offset 0` and pass `next_offset` as the next `--
       "payer": "Jane Doe",
       "pdf_path": "2026/01/2026-01-15__amazon__47.99.pdf",
       ...
+      "line_items_state": "complete",
+      "line_items": [
+        {"position": 1, "description": "Wireless keyboard", "quantity": "1.000",
+         "unit_price": "44.9900", "line_total": "44.99", "sku": null}
+      ]
     }
   ],
   "total": 3,
@@ -427,6 +457,8 @@ Date:         2026-01-15
 Description:  Wireless keyboard
 Order:        123-4567890
 Payment:      card ending 1234 (Jane Doe)
+Items:        1
+  1. Wireless keyboard: qty 1, each 44.99, total 44.99
 Kind:         purchase
 Net paid:     35.99 (refunded 12.00)
 Confidence:   0.95
@@ -439,7 +471,7 @@ Sender:       ship-confirm@amazon.com
 Email Date:   2026-01-15T10:30:00
 ```
 
-`Amount` is the effective amount. When the paid amount isn't known, it shows the total and says so (`50.00 USD (total; paid amount not known)`), and `Paid` shows `— (not known)`. `Field Conf` is left out for receipts ingested before field confidence was recorded. A `Hand-edited:` line lists the fields a person has edited (`manual_fields` in JSON); re-extraction never writes them. `Order` and `Payment` are left out when the receipt doesn't show them; `Payment` shows whichever of the method, the last four digits and the payer are known. `Kind` shows a refund, credit or statement with what it counts in a total (`refund (counts -12.00)`); a linked refund adds `Refund of:` and its purchase's ID, and a purchase with linked refunds adds `Net paid:`.
+`Amount` is the effective amount. When the paid amount isn't known, it shows the total and says so (`50.00 USD (total; paid amount not known)`), and `Paid` shows `— (not known)`. `Field Conf` is left out for receipts ingested before field confidence was recorded. A `Hand-edited:` line lists the fields a person has edited (`manual_fields` in JSON); re-extraction never writes them. `Order` and `Payment` are left out when the receipt doesn't show them; `Payment` shows whichever of the method, the last four digits and the payer are known. `Items` gives the number of stored [line items](#line-items), then each one with the figures it has. It says `(incomplete: some items or prices missing)` after the number when the list isn't complete, and without any stored items it reads `none listed`, `not read`, or `none stored, but the receipt may list some`. `Kind` shows a refund, credit or statement with what it counts in a total (`refund (counts -12.00)`); a linked refund adds `Refund of:` and its purchase's ID, and a purchase with linked refunds adds `Net paid:`.
 
 The `PDF` path is relative to the store root, `store.path` in the config. `Rendition` is the same file's evidence-store reference: `local:` followed by that path.
 
@@ -1044,7 +1076,7 @@ An MCP client normally starts this command itself (see [MCP client setup](#mcp-c
 
 ### Database role
 
-The server connects with `RECEIPT_INDEX_MCP_DATABASE_URL`, or with `database.url` from the config when that is unset. **It refuses to start unless the role is read-only:** the role must hold `SELECT` on `receipt.receipts`, `receipt.ingest_log`, `receipt.statements`, `receipt.statement_revisions`, `receipt.statement_accounts` and `receipt.statement_lines`, and no `INSERT`, `UPDATE`, `DELETE` or `TRUNCATE` on any of them (column-level grants count), nor `CREATE` on schema `receipt`. That includes privileges of any role it is a member of, even one whose privileges it doesn't inherit, since it could `SET ROLE` to that role. In devtest, use `receipt_index_dev_read`. For production, see [Server Deployment: Read-only MCP server](server-deployment.md#10-read-only-mcp-server).
+The server connects with `RECEIPT_INDEX_MCP_DATABASE_URL`, or with `database.url` from the config when that is unset. **It refuses to start unless the role is read-only:** the role must hold `SELECT` on `receipt.receipts`, `receipt.line_items`, `receipt.ingest_log`, `receipt.statements`, `receipt.statement_revisions`, `receipt.statement_accounts` and `receipt.statement_lines`, and no `INSERT`, `UPDATE`, `DELETE` or `TRUNCATE` on any of them (column-level grants count), nor `CREATE` on schema `receipt`. That includes privileges of any role it is a member of, even one whose privileges it doesn't inherit, since it could `SET ROLE` to that role. In devtest, use `receipt_index_dev_read`. For production, see [Server Deployment: Read-only MCP server](server-deployment.md#10-read-only-mcp-server).
 
 Every connection is also opened read-only (`default_transaction_read_only`), and each tool call runs in one `REPEATABLE READ, READ ONLY` transaction, so a page and its `total` come from the same snapshot.
 
@@ -1054,8 +1086,8 @@ All seven tools are read-only. The four receipt tools are below; the three state
 
 | Tool | Inputs | Returns |
 |---|---|---|
-| `search_receipts` | `vendor` (substring), `amount`, `amount_min`, `amount_max`, `date_from`, `date_to`, `source`, `order_number` (exact), `last4` (four digits), `payer` (substring), `kind` (a list of kinds; default every kind), `include_merged` (default false) (all optional); `limit` (1-200, default 50); `offset` (default 0) | `{contract_version, receipts, total, limit, offset, next_offset}`. `amount` can't be combined with `amount_min`/`amount_max`. Each receipt carries the [order number and payment](#order-number-and-payment) fields, `kind`, `signed_amount`, `refund_of`, `refunded` and `net_paid` ([Kinds and totals](#kinds-and-totals)), and `provenance`, `suspected_duplicate_of`, `merged_into_id` and `merged_at` ([duplicates](#duplicates)). Merged receipts are left out unless `include_merged`. |
-| `get_receipt` | `receipt_id` | One receipt, with `contract_version`. An unknown ID is refused with `not_found`, a malformed UUID with `invalid_id`. |
+| `search_receipts` | `vendor` (substring), `amount`, `amount_min`, `amount_max`, `date_from`, `date_to`, `source`, `order_number` (exact), `last4` (four digits), `payer` (substring), `kind` (a list of kinds; default every kind), `include_merged` (default false) (all optional); `limit` (1-200, default 50); `offset` (default 0) | `{contract_version, receipts, total, limit, offset, next_offset}`. `amount` can't be combined with `amount_min`/`amount_max`. Each receipt carries the [order number and payment](#order-number-and-payment) fields, `kind`, `signed_amount`, `refund_of`, `refunded` and `net_paid` ([Kinds and totals](#kinds-and-totals)), and `provenance`, `suspected_duplicate_of`, `merged_into_id` and `merged_at` ([duplicates](#duplicates)), and `line_items_state`, but not the items. Merged receipts are left out unless `include_merged`. |
+| `get_receipt` | `receipt_id` | One receipt, with its [`line_items`](#line-items) and `contract_version`. An unknown ID is refused with `not_found`, a malformed UUID with `invalid_id`. |
 | `get_receipt_file` | `receipt_id`, `include_content` (default false) | `{receipt_id, path, size_bytes, mime_type, content_included, content_omitted_reason}`, plus the PDF as an embedded resource when content is asked for and fits the size limit |
 | `list_failures` | `limit`, `offset`, `status` (`failed`, the default, or `link-only`) | `{failures, total, limit, offset, next_offset}`, as `failures --output json` gives for that status, newest first. A link-only entry carries `receipt_link`, an unverified link from the email that may carry a personal token; the consumer agent must not fetch it automatically |
 

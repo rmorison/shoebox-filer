@@ -923,7 +923,7 @@ Rebuild the image on **every** `playwright` version bump — the browser build i
 
 After an upgrade that touched the renderer, the Dockerfile, or the config, re-run Gates A–D before walking away. After an upgrade that changed the MCP tools, restart each MCP client ([section 10](#10-read-only-mcp-server)).
 
-**The release with receipt migration 000025 (line items)** needs no extra step. From then on, new receipts have the items they list read and stored; this release has no command that shows them yet. Its prompt is new too, so every receipt already in the index counts as out of date for `reextract`. Nothing is re-read on its own, but a run with `--all` would select the whole catalogue. Try `--dry-run` first. Until ten runs have used the new prompt, its estimate comes from receipts read without items, so it is a little low.
+**The release with receipt migration 000025 (line items)** needs no extra step. From then on, new receipts have the items they list read and stored (see [Line items](cli-reference.md#line-items)). Its prompt is new too, so every receipt already in the index counts as out of date for `reextract`. Nothing is re-read on its own, but a run with `--all` would select the whole catalogue. Try `--dry-run` first. Until ten runs have used the new prompt, its estimate comes from receipts read without items, so it is a little low.
 
 To go back to the release before it, in this order:
 
