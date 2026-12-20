@@ -16,7 +16,7 @@ This is the canonical operations document for the always-on deployment — provi
 6. [Cutover from the dev machine (one-time)](#6-cutover-from-the-dev-machine-one-time)
 7. [Weekly monitoring](#7-weekly-monitoring)
 8. [Routine operations](#8-routine-operations)
-9. [Searching from the laptop](#9-searching-from-the-laptop)
+9. [Searching the index](#9-searching-the-index)
 10. [Read-only MCP server](#10-read-only-mcp-server)
 11. [Sharing the account with another service](#11-sharing-the-account-with-another-service)
 
@@ -71,7 +71,7 @@ cd ~/receipt-index
 
 and uses the explicit `-f deploy/docker-compose.yml` form, so the repo-root `docker-compose.yml` (the dev stack: db + GreenMail) is never picked up by accident.
 
-Laptop-side commands use **`receipt-server`** as the SSH target. Either define that alias in `~/.ssh/config` (recommended — the search wrapper defaults to it) or substitute your server's hostname wherever it appears.
+"The laptop" is the operator's own workstation. Commands run from it use **`receipt-server`** as the SSH target, with the operator's ordinary key. Either define that alias in `~/.ssh/config` (recommended) or substitute your server's hostname wherever it appears. Agents never use this alias or key: each has its own alias and a restricted key ([section 10](#10-read-only-mcp-server)).
 
 ---
 
@@ -91,7 +91,7 @@ Laptop-side commands use **`receipt-server`** as the SSH target. Either define t
   systemctl is-enabled docker   # must print "enabled"
   ```
 
-- **The deploy user in the `docker` group** (`sudo usermod -aG docker $USER`, then log out and back in), so `docker compose` and the SSH search wrapper work without `sudo`.
+- **The deploy user in the `docker` group** (`sudo usermod -aG docker $USER`, then log out and back in), so `docker compose` works without `sudo`, including in commands sent over SSH.
 
 - **Outbound network**: HTTPS/443 to `api.anthropic.com`, `www.googleapis.com`, `api.dropboxapi.com` and `content.dropboxapi.com`, plus **IMAPS/993** to your IMAP provider. No inbound ports are needed; the database is published on loopback only.
 
@@ -112,7 +112,7 @@ The stack also runs under [rootless Docker](https://docs.docker.com/engine/secur
   systemctl --user is-enabled docker   # must print "enabled"
   ```
 
-  Point the CLI at it with the `rootless` context rather than a `DOCKER_HOST` set in a shell startup file, which an SSH command such as the search wrapper may not read. Check from the laptop:
+  Point the CLI at it with the `rootless` context rather than a `DOCKER_HOST` set in a shell startup file, which a command run over SSH, such as the forced MCP command in [section 10](#10-read-only-mcp-server), may not read. Check from the laptop:
 
   ```bash
   ssh receipt-server docker context use rootless
@@ -731,10 +731,10 @@ WHERE l.created_at > TIMESTAMPTZ '2026-08-01 00:00:00+00'   -- cutover mark
 
 **Must be `0`.**
 
-**7. End-to-end, from the laptop** — a known historical receipt is searchable and viewable through the SSH wrapper (see [section 9](#9-searching-from-the-laptop)):
+**7. End-to-end, from the laptop** — a known historical receipt is searchable and viewable through the SSH wrapper. That wrapper, `scripts/receipt-search`, was retired later; use the commands in [section 9](#9-searching-the-index) instead:
 
 ```bash
-scripts/receipt-search search --vendor "Southern California Edison"
+scripts/receipt-search search --vendor "Acme Parking (U.S.), LLC"
 scripts/receipt-search show <one-of-those-ids>
 ```
 
@@ -1527,7 +1527,7 @@ The clone now sits on a detached commit, and stays there until you take one of t
 
 ### 8.10 Error reporters and debug logging
 
-Statements carry full account numbers in their text, and the model's output can repeat one before the mask runs. The service keeps both out of its own logs and errors, and three rules keep them out of everything else in the `ingest` container:
+Statements can carry full account numbers in their text, and the model's output can repeat one before the mask runs. The service keeps both out of its own logs and errors, and three rules keep them out of everything else in the `ingest` container:
 
 - **No tracing or APM agent.** The service refuses statement work while it sees OpenTelemetry instrumentation or a logfire integration loaded, but an agent that patches the HTTP client or the process in its own way loads nothing it knows. Don't add `sentry_sdk` with its httpx integration, `ddtrace`, `newrelic`, `elasticapm`, the `opentelemetry-instrument` launcher, or code-level `@logfire.instrument` decorators to this container.
 
@@ -1581,7 +1581,7 @@ Check each status, and for any account held, its failure class ([Troubleshooting
 
 **7. Tell the ledger** the contract is live. It reads through the MCP server's statement tools under the [statement read contract](../engineering/designs/statement-read-contract.md).
 
-**Originals.** Each statement's PDF is kept write-once in the store, under `data/receipts/originals/`, and the file stays in Drive. The PDF is unmasked: it carries the full account and card numbers. The scheduler's Dropbox mirror (`rclone copy` of `data/receipts`, every 15 minutes) copies it to Dropbox with every other original, and `rclone copy` never deletes there. `statements file <statement-id>` prints its path as the container sees it (`/app/data/receipts/...`, which is `data/receipts/...` in the clone), and records that in the [access log](#102-the-access-log) first. The access log is a record, not a barrier: anything that can read `data/receipts` on the host can read the originals without it.
+**Originals.** Each statement's PDF is kept write-once in the store, under `data/receipts/originals/`, and the file stays in Drive. The PDF is unmasked: it can carry full account and card numbers. The scheduler's Dropbox mirror (`rclone copy` of `data/receipts`, every 15 minutes) copies it to Dropbox with every other original, and `rclone copy` never deletes there. `statements file <statement-id>` prints its path as the container sees it (`/app/data/receipts/...`, which is `data/receipts/...` in the clone), and records that in the [access log](#102-the-access-log) first. The access log is a record, not a barrier: anything that can read `data/receipts` on the host can read the originals without it.
 
 **Rolling back.** In this order:
 
@@ -1592,38 +1592,34 @@ Check each status, and for any account held, its failure class ([Troubleshooting
 
    The stored originals stay on disk, in the `stored_files` and `file_locations` tables and in the Dropbox mirror; nothing lists them, so remove them by hand if ever needed.
 
-## 9. Searching from the laptop
+## 9. Searching the index
 
-`scripts/receipt-search` runs the CLI inside the server's scheduler container over SSH and passes every argument straight through:
+**Agents** search through the read-only MCP server, each with its own restricted key. [Section 10](#10-read-only-mcp-server) covers it.
 
-```bash
-scripts/receipt-search search --vendor "Acme Parking (U.S.), LLC"
-scripts/receipt-search search --date-from 2026-01-01 --date-to 2026-03-31 --output json
-scripts/receipt-search show 019537f1-...-a3
-scripts/receipt-search failures
-scripts/receipt-search --help
-```
-
-Symlink it onto your `PATH` if you use it often:
+**The operator** can also run the CLI on the server, over their own login. It runs inside the scheduler container:
 
 ```bash
-ln -s /path/to/receipt-index/scripts/receipt-search ~/bin/receipt-search
+docker compose -p receipt-index exec -T scheduler receipt-index search --vendor "Acme Parking (U.S.), LLC"
+docker compose -p receipt-index exec -T scheduler receipt-index search --date-from 2026-01-01 --date-to 2026-03-31 --output json
+docker compose -p receipt-index exec -T scheduler receipt-index show <receipt-id>
+docker compose -p receipt-index exec -T scheduler receipt-index failures
 ```
 
-Environment overrides:
+See the [CLI Reference](cli-reference.md#search) for the options. `-p receipt-index` finds the container by compose project name, so these work from any directory. The scheduler must be running, which is its normal state. If the command says `service "scheduler" is not running`, check `docker compose -f deploy/docker-compose.yml ps` from the clone.
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `RECEIPT_INDEX_SSH_HOST` | `receipt-server` | SSH target (hostname or `~/.ssh/config` alias) |
-| `RECEIPT_INDEX_COMPOSE_PROJECT` | `receipt-index` | Compose project name |
-| `RECEIPT_INDEX_SERVICE` | `scheduler` | Service to exec into |
+To send one from the laptop in a single line, put the whole remote command in single quotes. SSH passes the remote shell one string, so without them the quotes around a vendor name are lost:
 
-Two details worth knowing when it misbehaves:
+```bash
+ssh receipt-server 'docker compose -p receipt-index exec -T scheduler receipt-index search --vendor "Acme Parking (U.S.), LLC"'
+```
 
-- It targets the container by **compose project name** (`docker compose -p receipt-index exec`), not by compose-file path, so it does not care where the repo was cloned on the server. The price is that the project must be **up** — which is the normal state under `restart: unless-stopped`. `no such service: scheduler` means the service is down; SSH in and check `docker compose -f deploy/docker-compose.yml ps`.
-- Arguments are re-quoted client-side before being handed to SSH, because SSH flattens its argument list into a single string that the remote shell re-parses. That is what keeps `--vendor "Acme Parking (U.S.), LLC"` intact as one argument.
+If a value contains an apostrophe, log in and run the command there instead, or write the apostrophe as `'\''`.
 
-Anything the CLI can do is available this way. Leave ingest to `serve`, the `ingest` service: while it watches the sources, a one-shot `receipt-index ingest` exits 3 without reading anything. `status` reads `serve`'s heartbeat, so run it in the `ingest` container (`exec ingest receipt-index status`); anywhere else it says the heartbeat is missing.
+Most other CLI commands run the same way. The exceptions:
+
+- **Leave ingest to `serve`**, the `ingest` service. While it watches the sources, a one-shot `receipt-index ingest` exits 3 without reading anything.
+- **Run `status` in the `ingest` container** (`exec -T ingest receipt-index status`). It reads `serve`'s heartbeat, and anywhere else it says the heartbeat is missing. The count of withheld statement reads is the reverse: only the scheduler container has the [access log](#102-the-access-log), so run `status` there for that line.
+- **Run `auth gdrive` on the laptop**, since it opens a browser ([3.2](#32-create-env-and-envdb-at-the-clone-root)).
 
 ## 10. Read-only MCP server
 

@@ -95,7 +95,7 @@ Money is a two-place decimal string in every output, never a float. An account c
 
 ## The mask
 
-Statements carry full account and card numbers. Every free-text field the service stores goes through a deterministic mask after the model and before the gates and the digest: a line's `description` and `section`, each total's `section`, and the account's `institution`.
+Statements can carry full account and card numbers. Every free-text field the service stores goes through a deterministic mask after the model and before the gates and the digest: a line's `description` and `section`, each total's `section`, and the account's `institution`.
 
 - Digits in other scripts are folded to ASCII first, and Unicode spaces and dashes are folded, so a grouped number is read as one run.
 - A run of eight digits or more, across its groups, is cut to its last four. Amounts with cents and short dates are kept. A backstop cuts any span that shows more than 12 digits.
