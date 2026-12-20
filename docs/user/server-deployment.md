@@ -731,7 +731,7 @@ WHERE l.created_at > TIMESTAMPTZ '2026-08-01 00:00:00+00'   -- cutover mark
 
 **Must be `0`.**
 
-**7. End-to-end, from the laptop** — a known historical receipt is searchable and viewable through the SSH wrapper. The wrapper, `scripts/receipt-search`, has been retired since; [section 9](#9-searching-the-index) has the command to use now:
+**7. End-to-end, from the laptop** — a known historical receipt is searchable and viewable through the SSH wrapper. That wrapper, `scripts/receipt-search`, was retired later; use the commands in [section 9](#9-searching-the-index) instead:
 
 ```bash
 scripts/receipt-search search --vendor "Acme Parking (U.S.), LLC"
@@ -1613,10 +1613,13 @@ To send one from the laptop in a single line, put the whole remote command in si
 ssh receipt-server 'docker compose -p receipt-index exec -T scheduler receipt-index search --vendor "Acme Parking (U.S.), LLC"'
 ```
 
-Other CLI commands run the same way, with two exceptions:
+If a value contains an apostrophe, log in and run the command there instead, or write the apostrophe as `'\''`.
+
+Most other CLI commands run the same way. The exceptions:
 
 - **Leave ingest to `serve`**, the `ingest` service. While it watches the sources, a one-shot `receipt-index ingest` exits 3 without reading anything.
-- **Run `status` in the `ingest` container** (`exec -T ingest receipt-index status`). It reads `serve`'s heartbeat, and anywhere else it says the heartbeat is missing.
+- **Run `status` in the `ingest` container** (`exec -T ingest receipt-index status`). It reads `serve`'s heartbeat, and anywhere else it says the heartbeat is missing. The count of withheld statement reads is the reverse: only the scheduler container has the [access log](#102-the-access-log), so run `status` there for that line.
+- **Run `auth gdrive` on the laptop**, since it opens a browser ([3.2](#32-create-env-and-envdb-at-the-clone-root)).
 
 ## 10. Read-only MCP server
 
