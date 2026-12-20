@@ -1,10 +1,12 @@
 """The receipt read contract: its document, its constants and the tools agree.
 
-- The document's tables name the same stable fields, envelope fields and
-  error codes as ``receipt_contract``, and its JSON types are the ones the
+- The document's tables name the same stable fields, item fields, envelope
+  fields and error codes as ``receipt_contract``, and its JSON types are the ones the
   tools advertise.
 - Each stable field's advertised schema is pinned, so renaming or retyping
-  one, or adding a ``kind``, fails here.
+  one, or adding a ``kind`` or a ``line_items_state``, fails here.
+- The document's formats match what the tools send, and its example is the
+  golden's items.
 - Each refusal starts with its code; not-found keeps the text from before
   the contract after it.
 - The golden: both tools' full output for one receipt, which is the output
@@ -18,7 +20,7 @@ import json
 import re
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 from unittest.mock import MagicMock, patch
 
 import anyio
@@ -27,11 +29,13 @@ import pytest
 from mcp import Client
 
 from receipt_index.mcp_server import LineItemOut, ReceiptOut, SearchResult
-from receipt_index.models import ReceiptWithItems, StoredLineItem
+from receipt_index.models import LineItemsState, ReceiptWithItems, StoredLineItem
 from receipt_index.receipt_contract import (
     ERROR_CODES,
+    GET_RECEIPT_FIELDS,
     RECEIPT_CONTRACT_VERSION,
     STABLE_ENVELOPE_FIELDS,
+    STABLE_LINE_ITEM_FIELDS,
     STABLE_RECEIPT_FIELDS,
     ReceiptContractError,
 )
@@ -69,6 +73,24 @@ _FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         "anyOf": [{"format": "uuid", "type": "string"}, {"type": "null"}],
         "default": None,
     },
+    "line_items_state": {
+        "anyOf": [
+            {"enum": ["none", "complete", "incomplete"], "type": "string"},
+            {"type": "null"},
+        ],
+        "default": None,
+    },
+}
+_GET_RECEIPT_SCHEMAS: dict[str, dict[str, Any]] = {
+    "line_items": {"items": {"$ref": "#/$defs/LineItemOut"}, "type": "array"},
+}
+_LINE_ITEM_SCHEMAS: dict[str, dict[str, Any]] = {
+    "position": {"type": "integer"},
+    "description": _STRING,
+    "quantity": _NULLABLE_STRING,
+    "unit_price": _NULLABLE_STRING,
+    "line_total": _NULLABLE_STRING,
+    "sku": _NULLABLE_STRING,
 }
 _ENVELOPE_SCHEMAS: dict[str, dict[str, Any]] = {
     "contract_version": {"type": "integer"},
@@ -126,7 +148,35 @@ class TestDocument:
 
     def test_its_stable_fields_are_the_codes(self) -> None:
         names = tuple(_name(row[0]) for row in _table("fields"))
-        assert names == STABLE_RECEIPT_FIELDS
+        assert names == STABLE_RECEIPT_FIELDS + GET_RECEIPT_FIELDS
+
+    def test_it_marks_the_fields_only_get_receipt_returns(self) -> None:
+        marked = tuple(
+            _name(row[0])
+            for row in _table("fields")
+            if row[2].startswith("`get_receipt` only.")
+        )
+        assert marked == GET_RECEIPT_FIELDS
+
+    def test_its_item_fields_are_the_codes(self) -> None:
+        names = tuple(_name(row[0]) for row in _table("line-items"))
+        assert names == STABLE_LINE_ITEM_FIELDS
+
+    def test_its_item_states_are_the_codes(self) -> None:
+        states = {row[0] for row in _table("line-items-states")}
+        assert states == {f"`{s}`" for s in get_args(LineItemsState)} | {"null"}
+
+    def test_its_example_is_the_goldens_items(self) -> None:
+        found = re.search(
+            r"<!-- receipt-contract:example -->\n```json\n(.*?)```",
+            _DOC.read_text(),
+            re.DOTALL,
+        )
+        assert found
+        example = json.loads(found.group(1))
+        golden = json.loads(_GOLDEN.read_text())["get_receipt"]["structured"]
+        for field in ("contract_version", "line_items_state", "line_items"):
+            assert example[field] == golden[field]
 
     def test_its_envelope_is_the_codes(self) -> None:
         names = tuple(_name(row[0]) for row in _table("envelope"))
@@ -152,6 +202,13 @@ class TestDocument:
         for row in _table("fields"):
             assert row[1] == _json_type(props[_name(row[0])]), row[0]
 
+    def test_its_item_types_are_the_advertised_ones(
+        self, schemas: dict[str, dict[str, Any]]
+    ) -> None:
+        props = schemas["get_receipt"]["$defs"]["LineItemOut"]["properties"]
+        for row in _table("line-items"):
+            assert row[1] == _json_type(props[_name(row[0])]), row[0]
+
     def test_its_envelope_types_are_the_advertised_ones(
         self, schemas: dict[str, dict[str, Any]]
     ) -> None:
@@ -168,6 +225,8 @@ class TestDocument:
 class TestAdvertisedSchema:
     def test_the_pinned_fields_are_the_stable_ones(self) -> None:
         assert tuple(_FIELD_SCHEMAS) == STABLE_RECEIPT_FIELDS
+        assert tuple(_GET_RECEIPT_SCHEMAS) == GET_RECEIPT_FIELDS
+        assert tuple(_LINE_ITEM_SCHEMAS) == STABLE_LINE_ITEM_FIELDS
         assert tuple(_ENVELOPE_SCHEMAS) == STABLE_ENVELOPE_FIELDS
 
     @pytest.mark.parametrize("field", STABLE_RECEIPT_FIELDS)
@@ -183,6 +242,24 @@ class TestAdvertisedSchema:
     ) -> None:
         props = schemas["search_receipts"]["$defs"]["ReceiptOut"]["properties"]
         assert _bare(props[field]) == _FIELD_SCHEMAS[field]
+
+    @pytest.mark.parametrize("field", GET_RECEIPT_FIELDS)
+    def test_a_field_only_get_receipt_returns(
+        self, schemas: dict[str, dict[str, Any]], field: str
+    ) -> None:
+        one = schemas["get_receipt"]
+        assert _bare(one["properties"][field]) == _GET_RECEIPT_SCHEMAS[field]
+        assert field in one["required"]
+        page = schemas["search_receipts"]["$defs"]["ReceiptOut"]["properties"]
+        assert field not in page
+
+    @pytest.mark.parametrize("field", STABLE_LINE_ITEM_FIELDS)
+    def test_line_item_field(
+        self, schemas: dict[str, dict[str, Any]], field: str
+    ) -> None:
+        item = schemas["get_receipt"]["$defs"]["LineItemOut"]
+        assert _bare(item["properties"][field]) == _LINE_ITEM_SCHEMAS[field]
+        assert field in item["required"]
 
     @pytest.mark.parametrize("field", STABLE_ENVELOPE_FIELDS)
     def test_search_receipts_envelope(
@@ -379,6 +456,48 @@ class TestResults:
         assert page is not None
         assert page["receipts"][0]["line_items_state"] == "complete"
         assert "line_items" not in page["receipts"][0]
+
+
+def _format(name: str) -> str:
+    """The pattern the document's Formats section gives for ``name``."""
+    found = re.search(rf"^- \*\*{name}:\*\* .*?`(\^.*?\$)`", _DOC.read_text(), re.M)
+    assert found, f"no format for {name}"
+    return found.group(1)
+
+
+class TestItemFormats:
+    @pytest.mark.parametrize(
+        ("field", "name", "value"),
+        [
+            # The smallest, the largest and the zero each column holds.
+            ("quantity", "Quantity", "0.001"),
+            ("quantity", "Quantity", "999999999.999"),
+            ("unit_price", "Unit price", "0.0000"),
+            ("unit_price", "Unit price", "0.0001"),
+            ("unit_price", "Unit price", "-9999999999.9999"),
+            ("line_total", "Item total", "0.00"),
+            ("line_total", "Item total", "-0.01"),
+            ("line_total", "Item total", "-9999999999.99"),
+        ],
+    )
+    def test_an_item_is_sent_as_the_document_says(
+        self, db: MagicMock, store: tuple[Path, Path], field: str, name: str, value: str
+    ) -> None:
+        item = _ITEMS[0].model_copy(update={field: Decimal(value)})
+        with patch(
+            "receipt_index.repository.with_line_items",
+            return_value=[
+                ReceiptWithItems.model_validate(
+                    {**dict(db.return_value), "line_items": [item]}
+                )
+            ],
+        ):
+            sent = _call(
+                _server(*store), "get_receipt", {"receipt_id": str(_BEFORE_ITEMS["id"])}
+            ).structured_content
+        assert sent is not None
+        assert sent["line_items"][0][field] == value
+        assert re.fullmatch(_format(name), value)
 
 
 class TestBuiltAsTheSdkBuildsIt:

@@ -2,7 +2,7 @@
 title: "Receipt read contract"
 type: design
 status: active
-date: 2026-12-17
+date: 2026-12-20
 contract_version: 1
 ---
 
@@ -19,18 +19,21 @@ This document is the single source for the contract's shapes. It covers two tool
 - Each result carries `contract_version`, an integer. This document describes version **1**. It is versioned apart from the statement contract, under the same field name.
 - The tools' advertised output schemas (`tools/list`) declare `contract_version` too, so a client can see the contract before it calls.
 - **Additive, no version change:** a new field; a new tool; a new error code; a new optional argument whose default keeps today's behaviour. Each is listed under [Changes](#changes) when it ships. A client ignores fields it doesn't know, and treats an error code it doesn't know as a refusal, never as not-found.
-- **Breaking:** removing or renaming a [stable field](#stable-fields); changing its type, format, meaning, sign or nullability (a field that is never null becoming nullable included); a new `kind` value, since a client rejects a kind it doesn't know; changing the search order or what a filter matches; removing an error code; dropping the version 1 message text after `not_found:`. A breaking change ships with the next `contract_version` as new tools beside the old ones (for example `search_receipts_v2`), and the old tools stay until the client has moved.
+- **Breaking:** removing or renaming a [stable field](#stable-fields); changing its type, format, meaning, sign or nullability (a field that is never null becoming nullable included); a new `kind` value, since a client rejects a kind it doesn't know; a new `line_items_state` value; changing the search order or what a filter matches; removing an error code; dropping the version 1 message text after `not_found:`. A breaking change ships with the next `contract_version` as new tools beside the old ones (for example `search_receipts_v2`), and the old tools stay until the client has moved.
 - A change to this document's tables or to the code's constants fails the contract test until the other matches, so both change in the same pull request.
 
 ## Formats
 
-- **Money:** a JSON string matching `^(0|[1-9][0-9]*)\.[0-9]{2}$`: two places always, never negative, no sign, no thousands separator, no currency sign. The columns are `NUMERIC(12,2)` and can't hold a negative amount.
+- **Money** (the receipt's own amounts): a JSON string matching `^(0|[1-9][0-9]*)\.[0-9]{2}$`: two places always, never negative, no sign, no thousands separator, no currency sign. The columns are `NUMERIC(12,2)` and can't hold a negative amount.
+- **Item total:** a JSON string matching `^-?(0|[1-9][0-9]*)\.[0-9]{2}$`: as money, but it can be negative. Zero is `"0.00"`, never `"-0.00"`.
+- **Unit price:** a JSON string matching `^-?(0|[1-9][0-9]*)\.[0-9]{4}$`: four places always. It can be negative. Zero is `"0.0000"`, never `"-0.0000"`.
+- **Quantity:** a JSON string matching `^(0|[1-9][0-9]*)\.[0-9]{3}$`: three places always, and always above zero.
 - **Dates:** `YYYY-MM-DD`, the calendar date as printed, no time zone.
 - **UUIDs:** lower-case, hyphenated (`019572a0-0000-7000-8000-000000000001`).
 
 ## Stable fields
 
-A receipt, in `get_receipt`'s result and in each item of `search_receipts`'s `receipts`, carries these fields under the contract:
+A receipt, in `get_receipt`'s result and in each entry of `search_receipts`'s `receipts`, carries these fields under the contract, except that only `get_receipt` returns `line_items`:
 
 <!-- receipt-contract:fields -->
 | Field | JSON type | Meaning |
@@ -45,10 +48,85 @@ A receipt, in `get_receipt`'s result and in each item of `search_receipts`'s `re
 | `payment_last4` | string or null | Exactly four ASCII digits, the last four of the card or account; null when the receipt doesn't show them |
 | `kind` | string | `purchase`, `refund`, `credit` or `statement`. Receipts indexed before kinds were extracted read `purchase` until re-extracted |
 | `merged_into_id` | string or null | Set when this receipt was merged into another as a duplicate: the UUID of the receipt that remains. That receipt is never itself merged, so it is always one hop |
+| `line_items_state` | string or null | What the stored list of items means: `complete`, `incomplete`, `none` or null ([Line items](#line-items)) |
+| `line_items` | array | `get_receipt` only. The receipt's stored items, in `position` order ([Line items](#line-items)). Never null; `line_items_state` says what an empty one means |
 
 Every other field a receipt carries (`signed_amount`, `refunded`, `net_paid`, `provenance`, `file` and the rest) is served and described in the tool's schema, but isn't under this contract: it can change without a version change.
 
 `get_receipt`'s result is the receipt's fields at the top level, plus `contract_version`.
+
+### Line items
+
+Each entry of `line_items` carries these fields under the contract:
+
+<!-- receipt-contract:line-items -->
+| Field | JSON type | Meaning |
+|---|---|---|
+| `position` | integer | Its place in the stored list, from 1, in document order. An item that couldn't be stored leaves no gap |
+| `description` | string | The item as the receipt names it, never blank |
+| `quantity` | string or null | A quantity. Null when none was printed, or the printed one couldn't be used |
+| `unit_price` | string or null | A unit price. Null when none was read |
+| `line_total` | string or null | An item total, negative for a discount on its own line. Null when none was read |
+| `sku` | string or null | The SKU, part or product number. Null when none was printed, or the printed one couldn't be used |
+
+`line_items_state` says what the stored list means:
+
+<!-- receipt-contract:line-items-states -->
+| State | Meaning | Items |
+|---|---|---|
+| `complete` | Every item the receipt lists is stored, as far as the extraction can tell. A null `unit_price` or `line_total` means none was printed | 1 or more |
+| `incomplete` | The receipt has items, or printed item prices, that aren't stored or may not be | 0 or more |
+| `none` | The receipt was read and lists no items, or it is a `statement` | 0 |
+| null | The receipt was never read for items | 0 |
+
+- **A client splits a receipt by its items only when the state is `complete`.** That state is the extraction's own judgement plus the server's checks, not proof.
+- **Items needn't add up to `amount` or `paid_amount`.** Tax, shipping, tips, order-wide fees and payments aren't items, and a gift card lowers the payment. A client that splits a payment places the difference itself.
+- **Amounts are in the receipt's `currency`.** Each figure is the printed one, apart from its sign and rounding, and is never worked out from the others. So `quantity` times `unit_price` needn't equal `line_total`.
+- **Signs on a refund or credit.** On a receipt that was a `refund` or `credit` when its items were stored, returned items are normally positive, as the receipt's own amounts are, and `kind` gives the direction: if the line totals add up to less than zero, every total changes sign and unit prices become positive. Without line totals, unit prices can stay negative.
+- **A `statement` is read as having no items.**
+- **Items follow the kind the receipt had when they were stored.** If `kind` changes later, they stay stored and keep their signs. So a receipt that is now a `statement` can still have items.
+- **Length.** At most the first 100 items are stored. A receipt that lists more is `incomplete`. The limit itself isn't under the contract, since the state already says when a list is cut.
+- **The list is replaced as a whole** when a receipt is read again, so `position` is an item's place in this list and not an identity to keep. The items carry no ID for that reason.
+- **Merged receipts keep their own lists.** Merging moves no items, and the items on a copy that joins an existing receipt when it arrives aren't added to it.
+
+For example, a receipt of 33.99, 2.51 of it tax (other fields left out):
+
+<!-- receipt-contract:example -->
+```json
+{
+  "contract_version": 1,
+  "amount": "33.99",
+  "paid_amount": "33.99",
+  "kind": "purchase",
+  "line_items_state": "complete",
+  "line_items": [
+    {
+      "position": 1,
+      "description": "Hex bolts M8 x 40mm, pack of 50",
+      "quantity": "2.000",
+      "unit_price": "12.4900",
+      "line_total": "24.98",
+      "sku": "HB-M8-40-50"
+    },
+    {
+      "position": 2,
+      "description": "Wood glue 500 ml",
+      "quantity": "1.000",
+      "unit_price": null,
+      "line_total": "9.00",
+      "sku": null
+    },
+    {
+      "position": 3,
+      "description": "Loyalty discount",
+      "quantity": null,
+      "unit_price": null,
+      "line_total": "-2.50",
+      "sku": null
+    }
+  ]
+}
+```
 
 ## Tools
 
@@ -57,7 +135,7 @@ Both are read-only. Each call reads one consistent snapshot (`REPEATABLE READ, R
 | Tool | Arguments | Returns |
 |---|---|---|
 | `search_receipts` | the filters below; `limit` (1-200, default 50); `offset` (0 or more, default 0) | `{contract_version, receipts, total, limit, offset, next_offset}` |
-| `get_receipt` | `receipt_id` | One receipt, with `contract_version`. A merged receipt is found, with `merged_into_id` set |
+| `get_receipt` | `receipt_id` | One receipt, with its `line_items` and `contract_version`. A merged receipt is found, with `merged_into_id` set |
 
 ### Filters (`search_receipts`)
 
@@ -77,7 +155,7 @@ Filters combine with AND. Each is under the contract: what it matches doesn't ch
 | Field | JSON type | Meaning |
 |---|---|---|
 | `contract_version` | integer | `1` |
-| `receipts` | array | The page's receipts, in the order below |
+| `receipts` | array | The page's receipts, in the order below, without their `line_items`: a page of 200 could hold 20,000 |
 | `total` | integer | How many receipts match the filters |
 | `limit` | integer | The page size asked for |
 | `offset` | integer | The offset asked for |
@@ -117,3 +195,4 @@ So `get_receipt` for a missing ID returns exactly `not_found: Receipt not found:
 ## Changes
 
 - Version 1: the first version. `contract_version` added to both tools' results; refusals start with a code.
+- Version 1, additive: `line_items_state` on both tools' receipts, and `line_items` in `get_receipt`'s result.
