@@ -54,9 +54,11 @@ _R = TypeVar("_R")
 EXTRACTION_PROMPT_VERSION = 8
 
 # The most output tokens for one reading, thinking included. 100 line items
-# with short names took about 9,800 when measured, and long names may take
-# nearly twice that. At 112 tokens a second or more the limit is reached
-# inside the request timeout (llm.LLM_REQUEST_TIMEOUT_SECONDS).
+# took about 10,000 when measured with names of 32 characters, and 15,484 with
+# names of 174, so they fit up to an average of about 290, by estimate. Past
+# the limit the receipt is read again without its items. At 112 tokens a
+# second or more the limit is reached inside the request timeout
+# (llm.LLM_REQUEST_TIMEOUT_SECONDS).
 EXTRACTION_OUTPUT_TOKENS: Final = 20_000
 
 # The amount, paid-amount and field-confidence rules, shared by both prompts
