@@ -92,7 +92,7 @@ Each entry of `line_items` carries these fields under the contract:
   - A receipt that is now a `statement` can still have items.
   - A receipt that was a `statement` can still read `none`, though it may list items that nobody looked for.
   - A `purchase` that is now a `refund` can have negative returned items. The check on the line totals' sum, above, finds these only when they outweigh the positive ones. It can't find the opposite change, a `refund` that is now a `purchase`.
-- **Length.** At most the first 100 items are stored, and a receipt that lists more should read `incomplete`. The extraction is asked to stop at 100 and say so, so past the limit this rests on its word. The limit itself isn't under the contract.
+- **Length.** At most the first 100 items are stored. The extraction is asked for more than that, and when it gives more, the server keeps the first 100 and that reading is `incomplete`. A receipt whose answer is too long for the extraction's output limit is read again without its items, and that reading is `incomplete` too. If the extraction stops at 100 or fewer on a longer receipt, `incomplete` rests on its word, as the state always does. Whether a reading's list is stored over an earlier one follows the re-extraction rules in the [receipt data-model design](receipt-data-model.md#5-line-items), so an earlier list can stay. These limits aren't under the contract.
 - **A later reading that replaces the list replaces all of it**, so `position` is an item's place in this list and not an identity to keep. The items carry no ID for that reason.
 - **Merged receipts keep their own lists.** Merging moves no items, and the items on a copy that joins an existing receipt when it arrives aren't added to it.
 
