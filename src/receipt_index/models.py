@@ -467,7 +467,8 @@ class Payment(BaseModel):
 # receipt has never been read for items.
 LineItemsState = Literal["none", "complete", "incomplete"]
 
-# The most items kept from one receipt, in the table and in the history.
+# The most items kept from one receipt, in the table and in the history. The
+# prompt asks for ten more (extraction._LINE_ITEM_RULES): change both together.
 MAX_LINE_ITEMS = 100
 _MAX_ITEM_DESCRIPTION = 300
 # The sku column has the same limit: a longer value can't go in its index.
