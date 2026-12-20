@@ -6,8 +6,9 @@ receipts through the app's own extraction agent and prints, for each, the
 model calls, tokens (and how many were thinking), seconds and output speed.
 Under each it prints what came back: how many items were stored and their
 state and sum, beside the expected ones; whether the model called its list
-complete; how many entries it gave; and what cleaning lost and why, with the
-first few lost entries. Then it prints the checks the plan sets.
+complete; how many entries it gave, of what kind of receipt and with how long
+names; and what cleaning lost and why, with the first few lost entries. Then
+it prints the checks the plan sets.
 
     uv run python scripts/measure_line_items.py [--model MODEL]
 
@@ -36,7 +37,7 @@ from decimal import Decimal
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
-from pydantic_ai.messages import ModelResponse
+from pydantic_ai.messages import ModelResponse, ToolCallPart
 
 from receipt_index.extraction import (
     EXTRACTION_OUTPUT_TOKENS,
@@ -69,9 +70,11 @@ SIX = "6 items"
 HUNDRED = "100 items"
 LONG_NAMES = "100 long names"
 
-# How many of the entries cleaning lost are printed, and how much of each.
+# How many of the entries cleaning lost are printed, how much of each, and how
+# much of its description, so that a long name doesn't hide the prices.
 _SHOWN_LOST = 3
 _SHOWN_CHARS = 200
+_SHOWN_NAME = 60
 
 
 @dataclass(frozen=True)
@@ -94,6 +97,12 @@ class Answer:
     entries: int | None
     # line_items_complete as given: True, False, or None when missing.
     complete: object = None
+    kind: object = None
+    # The average length of the descriptions given: a model that shortens long
+    # names hasn't tested the room for them.
+    name_length: int = 0
+    # Whether an invalid answer came first, so the model was asked again.
+    asked_again: bool = False
     # What cleaning lost: (reason, the entry as given).
     lost: tuple[tuple[str, str], ...] = ()
 
@@ -104,7 +113,8 @@ class Measured:
     calls: int
     input_tokens: int
     output_tokens: int
-    # None when the API didn't say.
+    # Over every call. None when the API didn't say, or said 0: the library
+    # drops a zero.
     thinking_tokens: int | None
     seconds: float
     items: int
@@ -254,10 +264,18 @@ def _answer(messages: Sequence[Any]) -> Answer:
     replies = [m for m in messages if isinstance(m, ModelResponse)]
     if not replies:
         return Answer(None)
-    given = json.loads(replies[-1].text or "{}")
+    last = replies[-1]
+    # An older model answers through a tool call, maybe with prose beside it.
+    tools = [part for part in last.parts if isinstance(part, ToolCallPart)]
+    given = tools[0].args_as_dict() if tools else json.loads(last.text or "{}")
     entries = given.get("line_items")
+    said: dict[str, Any] = {
+        "complete": given.get("line_items_complete"),
+        "kind": given.get("kind"),
+        "asked_again": len(replies) > 1,
+    }
     if not isinstance(entries, list):
-        return Answer(0, given.get("line_items_complete"), (("not a list", ""),))
+        return Answer(0, lost=(("not a list", ""),), **said)
     lost, kept = [], 0
     for entry in entries:
         # One at a time, through the app's own cleaning.
@@ -271,10 +289,23 @@ def _answer(messages: Sequence[Any]) -> Answer:
         else:
             reason = ""
         if reason:
-            lost.append((reason, json.dumps(entry)))
+            lost.append((reason, _shown(entry)))
         if items and kept < MAX_LINE_ITEMS:
             kept += 1
-    return Answer(len(entries), given.get("line_items_complete"), tuple(lost))
+    names = [len(str(e.get("description"))) for e in entries if isinstance(e, dict)]
+    return Answer(
+        len(entries),
+        name_length=round(sum(names) / len(names)) if names else 0,
+        lost=tuple(lost),
+        **said,
+    )
+
+
+def _shown(entry: object) -> str:
+    """A lost entry as printed: its name is cut first, then the whole."""
+    if isinstance(entry, dict) and isinstance(entry.get("description"), str):
+        entry = {**entry, "description": entry["description"][:_SHOWN_NAME]}
+    return json.dumps(entry)[:_SHOWN_CHARS]
 
 
 def measure(agent: ReceiptAgent, sample: Sample) -> Measured:
@@ -323,13 +354,16 @@ def describe(found: Measured) -> list[str]:
     reasons = Counter(reason for reason, _ in answer.lost)
     lost = ", ".join(f"{n} {reason}" for reason, n in reasons.items()) or "nothing"
     lines.append(
+        f"the model read a {answer.kind or 'purchase (by default)'}, with names of"
+        f" {answer.name_length} characters on average"
+    )
+    if answer.asked_again:
+        lines.append("its first answer was invalid, so it was asked again")
+    lines.append(
         f"the model gave {answer.entries} entries, complete: {said};"
         f" cleaning lost: {lost}"
     )
-    lines += [
-        f"  {reason}: {entry[:_SHOWN_CHARS]}"
-        for reason, entry in answer.lost[:_SHOWN_LOST]
-    ]
+    lines += [f"  {reason}: {entry}" for reason, entry in answer.lost[:_SHOWN_LOST]]
     return lines
 
 
@@ -414,7 +448,7 @@ def main(argv: list[str] | None = None) -> int:
                 found.calls,
                 found.input_tokens,
                 found.output_tokens,
-                "unknown" if found.thinking_tokens is None else found.thinking_tokens,
+                "0 or ?" if found.thinking_tokens is None else found.thinking_tokens,
                 f"{found.seconds:.1f}",
                 f"{found.speed:.0f}",
             )

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -219,7 +220,7 @@ def test_only_the_first_three_lost_entries_are_shown_and_cut(
 ) -> None:
     answers = _good_answers()
     answers[_HUNDRED] = _answer(
-        [*_purchase(100)["line_items"], *[_line("1.00", "x" * 5_000)] * 8]
+        [*_purchase(100)["line_items"], *[_line("9" * 5_000, "x" * 5_000)] * 8]
     )
     stub_api.turns = [(a, None) for a in answers]
     assert script.main([]) == 1
@@ -230,6 +231,68 @@ def test_only_the_first_three_lost_entries_are_shown_and_cut(
     ]
     assert len(shown) == 3
     assert all(len(x) == len("      past 100: ") + 200 for x in shown)
+    assert all(x.count("x") == 60 for x in shown)
+
+
+def test_a_long_name_does_not_hide_the_price_it_could_not_read(
+    stub_api: StubAnthropic, fast: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answers = _good_answers()
+    long = answers[_HUNDRED]["line_items"][1:]
+    answers[_HUNDRED] = _answer([_line("2.00 each", "x" * 175), *long])
+    stub_api.turns = [(a, None) for a in answers]
+    assert script.main([]) == 1
+    assert '"line_total": "2.00 each"' in capsys.readouterr().out
+
+
+def test_it_names_the_kind_the_model_read(
+    stub_api: StubAnthropic, fast: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A statement's items are dropped, though cleaning lost nothing.
+    answers = _good_answers()
+    answers[_HUNDRED] = _purchase(100, kind="statement")
+    stub_api.turns = [(a, None) for a in answers]
+    assert script.main([]) == 1
+    out = capsys.readouterr().out
+    assert "stored 0 items, none, sum 0; expected 100" in out
+    assert "the model read a statement, with names of 9 characters on average" in out
+
+
+def test_an_invalid_first_answer_is_named(
+    stub_api: StubAnthropic, fast: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    good = _good_answers()
+    stub_api.thinking_tokens = 30
+    stub_api.turns = [
+        *[(a, None) for a in good[:_HUNDRED]],
+        ({k: v for k, v in good[_HUNDRED].items() if k != "vendor"}, None),
+        *[(a, None) for a in good[_HUNDRED:]],
+    ]
+    assert script.main([]) == 1
+    out = capsys.readouterr().out
+    assert out.count("its first answer was invalid, so it was asked again") == 1
+    assert "cut off" not in out
+    assert "FAIL  100 items: 90 output tokens, at most 12000, in one call" in out
+    (again,) = (x for x in out.splitlines() if x.split()[2:3] == ["2"])
+    # Both calls' thinking is counted.
+    assert again.split()[2:6] == ["2", "642", "90", "60"]
+
+
+def test_prose_beside_a_tool_call_is_ignored() -> None:
+    call = ToolCallPart("final_result", {"line_items": [], "kind": "purchase"})
+    answer = script._answer([ModelResponse([TextPart("Here it is."), call])])
+    assert (answer.entries, answer.kind) == (0, "purchase")
+
+
+def test_an_older_models_answer_is_read(
+    stub_api: StubAnthropic, fast: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stub_api.turns = [(a, None) for a in _good_answers()]
+    assert script.main(["--model", "claude-haiku-4-5"]) == 0
+    out = capsys.readouterr().out
+    assert stub_api.requests[0]["tools"]
+    assert "not a list" not in out
+    assert out.count("the model gave 100 entries, complete: yes") == 4
 
 
 def test_a_cut_off_answer_is_named(
@@ -251,7 +314,7 @@ def test_a_cut_off_answer_is_named(
     assert "FAIL  100 items: 90 output tokens, at most 12000, in one call" in out
 
 
-@pytest.mark.parametrize(("told", "shown"), [(30, "30"), (None, "unknown")])
+@pytest.mark.parametrize(("told", "shown"), [(30, "30"), (None, "0 or ?")])
 def test_thinking_tokens(
     stub_api: StubAnthropic,
     fast: None,
@@ -266,7 +329,7 @@ def test_thinking_tokens(
         x for x in capsys.readouterr().out.splitlines() if x.startswith("no items")
     )
     # The calls, tokens in and out, thinking, seconds and tokens a second.
-    assert first.split()[2:] == ["1", "321", "45", shown, "0.2", "180"]
+    assert first.split()[2:] == ["1", "321", "45", *shown.split(), "0.2", "180"]
 
 
 def _measured(
