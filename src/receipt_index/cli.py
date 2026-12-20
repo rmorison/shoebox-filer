@@ -790,6 +790,9 @@ def _item_lines(receipt: ReceiptWithItems) -> list[str]:
             "incomplete": "none stored, but the receipt may list some",
         }.get(state or "", "not read")
         return [f"Items:        {meaning}"]
+    # Stored items come with a state: replace_line_items, the only writer,
+    # sets both in one transaction. The database doesn't enforce it, so a null
+    # state with items shows as incomplete, the safe reading.
     note = (
         ""
         if state == "complete"

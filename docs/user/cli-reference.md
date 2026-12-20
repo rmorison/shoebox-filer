@@ -296,14 +296,16 @@ uv run receipt-index search [OPTIONS]
 | `--last4 NNNN` | Filter by the payment card's or account's last four digits (exactly four digits) |
 | `--payer TEXT` | Filter by payer name (case-insensitive substring match) |
 | `--kind KIND` | Only receipts of this [kind](#kinds-and-totals): `purchase`, `refund`, `credit` or `statement`. Repeatable. Default: every kind |
-| `--item TEXT` | Only receipts with a [line item](#line-items) whose description contains this (case-insensitive) |
-| `--sku TEXT` | Only receipts with a line item of this SKU (exact match, case included). With `--item`, the same item must match both |
+| `--item TEXT` | Only receipts with a [line item](#line-items) whose description contains this (case-insensitive; see the note below the table) |
+| `--sku TEXT` | Only receipts with a line item of this SKU (exact match, case included, after trimming spaces at either end; stored SKUs are trimmed too). With `--item`, the same item must match both |
 | `--include-merged` | Also list receipts merged into another as [duplicates](#merged-receipts). Leave it off for totals, so a duplicate counts once. The text table's Note column marks a merged receipt `merged`, and one with an open suspected-duplicate pair `dup?` |
 | `--limit N` | Print at most N receipts (1 or more). Default: every match |
 | `--offset N` | Skip the first N matches (0 or more). Default: 0 |
 | `--output text\|json` | Output format (default: `text`) |
 
 Note: `--amount` cannot be combined with `--amount-min`/`--amount-max`.
+
+`--item` folds case by the database's locale. The `postgres:18` image in the compose files creates its database as UTF-8 in `en_US.utf8` by default, which folds accented letters too (`É` matches `é`). A database whose character type (`LC_CTYPE`) is `C`, or whose encoding is `SQL_ASCII`, folds ASCII letters only.
 
 `--item` and `--sku` find only receipts whose items are stored, so a receipt that was never read for items, or whose list is incomplete, can be missed.
 
