@@ -7,15 +7,17 @@ import traceback
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from decimal import Decimal
-from typing import Any, Literal
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     ModelWrapValidatorHandler,
+    WithJsonSchema,
     computed_field,
     field_validator,
     model_validator,
@@ -139,7 +141,7 @@ class SyncState(BaseModel):
     updated_at: datetime
 
 
-class FieldConfidence(BaseModel):
+class FieldConfidenceNoItems(BaseModel):
     """The model's own confidence in each extracted field, from 0 to 1.
 
     An estimate, not a measured probability: good for ordering a review,
@@ -154,6 +156,15 @@ class FieldConfidence(BaseModel):
     order_number: float | None = Field(default=None, ge=0.0, le=1.0)
     payment: float | None = Field(default=None, ge=0.0, le=1.0)
     kind: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class FieldConfidence(FieldConfidenceNoItems):
+    """The model's own confidence in each extracted field, from 0 to 1.
+
+    ``line_items`` is null when the receipt lists no items.
+    """
+
+    line_items: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 def _blank_to_none(value: object) -> object:
@@ -452,7 +463,199 @@ class Payment(BaseModel):
         return self.method is None and self.last4 is None and self.payer is None
 
 
-class ReceiptMetadata(BaseModel):
+# What a receipt's stored list of items means. None (no state) means the
+# receipt has never been read for items.
+LineItemsState = Literal["none", "complete", "incomplete"]
+
+# The most items kept from one receipt, in the table and in the history.
+MAX_LINE_ITEMS = 100
+_MAX_ITEM_DESCRIPTION = 300
+# The sku column has the same limit: a longer value can't go in its index.
+_MAX_SKU = 100
+# A SKU of up to this many digits skips the card check, which one in ten
+# 13-digit barcodes would match by chance.
+_MAX_SKU_DIGITS = 13
+
+# A printed number: digits, with thousands commas only where they belong, so
+# a decimal comma ("12,49", "0,500") is refused rather than read as 1249 or 500.
+# Space is allowed after the sign only: "12 49" may be 12.49 with raised cents.
+_NUMBER_TEXT = re.compile(
+    r"([+-]?)\s*((?:[1-9][0-9]{0,2}(?:,[0-9]{3})+|[0-9]+)?(?:\.[0-9]+)?)"
+)
+
+
+class LineItem(BaseModel):
+    """One item a receipt lists, as printed on it."""
+
+    description: str
+    quantity: Decimal | None = None
+    unit_price: Decimal | None = None
+    # Negative for a discount or coupon on its own line.
+    line_total: Decimal | None = None
+    sku: str | None = None
+
+
+def _clean_text(value: str) -> str:
+    """``value`` trimmed, with characters Postgres or a line can't hold as
+    spaces: control characters (a NUL is refused), line separators and lone
+    surrogates."""
+    return "".join(
+        " " if unicodedata.category(ch) in ("Cc", "Cs", "Zl", "Zp") else ch
+        for ch in value
+    ).strip()
+
+
+def _number(value: object) -> Decimal | None:
+    """A model's number, or the number in text such as "$1,234.56"; or None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal | int):
+        number = Decimal(value)
+    elif isinstance(value, float):
+        number = Decimal(str(value))
+    elif isinstance(value, str):
+        # Not the cent sign: "99\u00a2" isn't 99.
+        text = "".join(
+            " " if unicodedata.category(ch) == "Sc" and ch not in "\u00a2\uffe0" else ch
+            for ch in value.replace("\u2212", "-")
+        )
+        match = _NUMBER_TEXT.fullmatch(text.strip())
+        if match is None or not match[2]:
+            return None
+        number = Decimal(match[1] + match[2].replace(",", ""))
+    else:
+        return None
+    return number if number.is_finite() else None
+
+
+def _fit(number: Decimal, *, whole: int, places: int) -> Decimal | None:
+    """``number`` rounded half up to ``places``, as its column holds it, or
+    None when it has more than ``whole`` digits before the point."""
+    limit = Decimal(10) ** whole
+    if abs(number) >= limit:
+        return None
+    fitted = number.quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
+    if abs(fitted) >= limit:
+        return None
+    # Never "-0.00".
+    return fitted if fitted else abs(fitted)
+
+
+def _clean_quantity(value: object) -> Decimal | None:
+    """A quantity above zero, or None. "-2" is 2: the total has the sign."""
+    number = _number(value)
+    return (_fit(abs(number), whole=9, places=3) or None) if number else None
+
+
+def _clean_price(value: object, *, places: int) -> tuple[Decimal | None, bool]:
+    """A price or total, and whether one was printed that can't be used."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None, False
+    number = _number(value)
+    fitted = None if number is None else _fit(number, whole=10, places=places)
+    return fitted, fitted is None
+
+
+def _clean_sku(value: object) -> str | None:
+    """A SKU as text, or None when it is blank, too long or a card number."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        if abs(value) >= 10**_MAX_SKU:
+            return None
+        value = str(value)
+    if not isinstance(value, str):
+        return None
+    sku = _clean_text(value)
+    # A cut SKU is a wrong SKU, so a long one is dropped.
+    if _is_blank(sku) or len(sku) > _MAX_SKU:
+        return None
+    digits = sum(ch.isdecimal() for ch in sku)
+    if digits > _MAX_SKU_DIGITS and (
+        scrub_card_numbers(sku) != sku or scrub_card_numbers(value) != value
+    ):
+        return None
+    return sku
+
+
+def _is_blank(text: str) -> bool:
+    return all(ch.isspace() or _is_invisible(ch) for ch in text)
+
+
+def _clean_item(raw: object) -> tuple[LineItem | None, bool]:
+    """One item as it is stored, and whether anything printed was lost."""
+    if isinstance(raw, LineItem):
+        raw = raw.model_dump()
+    if not isinstance(raw, dict) or not isinstance(raw.get("description"), str):
+        return None, True
+    # Scrubbed before it is cut, so the cut can't hide part of a card number,
+    # and before and after the spaces go in for control characters, which can
+    # break up a number or complete one.
+    description = _clean_text(scrub_card_numbers(raw["description"]))
+    description = scrub_card_numbers(description)
+    description = description[:_MAX_ITEM_DESCRIPTION].rstrip()
+    if _is_blank(description):
+        return None, True
+    unit_price, unit_lost = _clean_price(raw.get("unit_price"), places=4)
+    line_total, total_lost = _clean_price(raw.get("line_total"), places=2)
+    item = LineItem(
+        description=description,
+        quantity=_clean_quantity(raw.get("quantity")),
+        unit_price=unit_price,
+        line_total=line_total,
+        sku=_clean_sku(raw.get("sku")),
+    )
+    return item, unit_lost or total_lost
+
+
+def clean_line_items(raw: object) -> tuple[list[LineItem], bool]:
+    """The model's items as they are stored, and whether any of them, or any
+    printed price, was lost.
+
+    Runs on the raw output, before validation, so a bad item can't fail the
+    receipt or cost a second model call. Each value is normalised first and
+    checked afterwards, so what is checked is what is stored.
+    """
+    if not isinstance(raw, list):
+        return [], True
+    items: list[LineItem] = []
+    lost = False
+    for entry in raw:
+        if len(items) == MAX_LINE_ITEMS:
+            return items, True
+        item, damaged = _clean_item(entry)
+        lost = lost or damaged
+        if item is not None:
+            items.append(item)
+    return items, lost
+
+
+@dataclass(frozen=True)
+class ItemSet:
+    """A receipt's whole list of items and what it means: stored, replaced
+    and compared as one value."""
+
+    state: LineItemsState | None
+    items: tuple[LineItem, ...] = ()
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "state": self.state,
+            "items": [item.model_dump(mode="json") for item in self.items],
+        }
+
+    def __str__(self) -> str:
+        if self.state is None:
+            return "not read"
+        if not self.items:
+            return "no items" if self.state == "none" else "items not listed"
+        noun = "item" if len(self.items) == 1 else "items"
+        return f"{len(self.items)} {noun} ({self.state})"
+
+
+# What the model's output may hold that a validation error mustn't quote.
+_HELD_OUT = ("receipt_link", "line_items", "line_items_complete")
+
+
+class ReceiptMetadataNoItems(BaseModel):
     """Structured metadata extracted from a receipt by the LLM."""
 
     vendor: str = Field(min_length=1)
@@ -474,7 +677,7 @@ class ReceiptMetadata(BaseModel):
     receipt_document: str | None = None
     # Whether this is a receipt at all; below 0.5 the item is skipped.
     confidence: float = Field(ge=0.0, le=1.0)
-    field_confidence: FieldConfidence
+    field_confidence: FieldConfidenceNoItems
     # The hosted receipt's URL when the receipt's details are only behind a
     # link. A low-confidence item with a link is recorded as a link-only skip.
     # Anything but an http(s) URL of up to 2048 characters becomes None, so a
@@ -520,18 +723,102 @@ class ReceiptMetadata(BaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _link_kept_out_of_errors(
-        cls, data: Any, handler: ModelWrapValidatorHandler[ReceiptMetadata]
-    ) -> ReceiptMetadata:
+    def _held_out_of_errors(
+        cls, data: Any, handler: ModelWrapValidatorHandler[Self]
+    ) -> Self:
         # A validation error echoes its input, truncated in the middle, into
-        # the traceback the pipeline logs; a token in the link's path would
-        # survive that. So the other fields are validated without the link.
-        if not isinstance(data, dict) or "receipt_link" not in data:
+        # the traceback the pipeline logs and a failed run's history row; a
+        # token in the link's path, or an item's text, would survive that. So
+        # the other fields are validated without them.
+        if not isinstance(data, dict) or not any(k in data for k in _HELD_OUT):
             return handler(data)
-        rest = {k: v for k, v in data.items() if k != "receipt_link"}
-        metadata = handler(rest)
-        metadata.receipt_link = cls._http_link_or_none(data["receipt_link"])
+        metadata = handler({k: v for k, v in data.items() if k not in _HELD_OUT})
+        metadata._take_held_out(data)
         return metadata
+
+    def _take_held_out(self, data: dict[str, Any]) -> None:
+        """Set the fields kept out of validation, cleaned instead."""
+        if "receipt_link" in data:
+            self.receipt_link = self._http_link_or_none(data["receipt_link"])
+
+
+# The items as the model is asked for them: every field text, "" when nothing
+# is printed, and cleaned afterwards (clean_line_items). Not nullable numbers,
+# as LineItem has: the API takes at most 16 nullable or union parameters in an
+# output schema and 24 optional ones, the rest of this model uses most of
+# them, and past either limit it refuses every request.
+_LINE_ITEMS_SCHEMA = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {name: {"type": "string"} for name in LineItem.model_fields},
+        "required": list(LineItem.model_fields),
+        "additionalProperties": False,
+    },
+}
+
+
+def _ask_for_items(schema: dict[str, Any]) -> None:
+    """Make the model always answer both item fields."""
+    for name in ("line_items", "line_items_complete"):
+        schema["properties"][name].pop("default", None)
+        schema["required"].append(name)
+
+
+class ReceiptMetadata(ReceiptMetadataNoItems):
+    """Structured metadata extracted from a receipt by the LLM."""
+
+    model_config = ConfigDict(json_schema_extra=_ask_for_items)
+
+    field_confidence: FieldConfidence
+    line_items: Annotated[list[LineItem], WithJsonSchema(_LINE_ITEMS_SCHEMA)] = Field(
+        default_factory=list
+    )
+    # The model's word that line_items holds every item the receipt lists,
+    # taken back when cleaning lost something. Missing means not complete.
+    line_items_complete: bool = False
+
+    def _take_held_out(self, data: dict[str, Any]) -> None:
+        super()._take_held_out(data)
+        self.line_items, lost = clean_line_items(data.get("line_items", []))
+        self.line_items_complete = data.get("line_items_complete") is True and not lost
+        if not self.line_items:
+            # Nothing for it to describe. A kind can drop the list too, but
+            # which kind is only known when it is written.
+            self.field_confidence.line_items = None
+
+    def item_set(self, kind: Kind | None = None) -> ItemSet:
+        """The items to store on a receipt whose kind is ``kind``.
+
+        That is this reading's own kind unless the receipt keeps another (a
+        hand edit, or a refund link). A statement's lines are receipted
+        elsewhere, so it has no items; but when only the reading says
+        statement, the model was told to list none, so an empty list doesn't
+        mean the receipt has none. A refund or credit printed with negative
+        lines is turned positive, as its own amounts are.
+        """
+        kind = kind or self.kind
+        if kind == "statement":
+            return ItemSet("none")
+        items = tuple(self.line_items)
+        if not items:
+            nothing = self.line_items_complete and self.kind != "statement"
+            return ItemSet("none" if nothing else "incomplete")
+        totals = sum(i.line_total for i in items if i.line_total is not None)
+        if kind in ("refund", "credit") and totals < 0:
+            items = tuple(_turned_positive(item) for item in items)
+        return ItemSet("complete" if self.line_items_complete else "incomplete", items)
+
+
+def _turned_positive(item: LineItem) -> LineItem:
+    total, price = item.line_total, item.unit_price
+    return item.model_copy(
+        update={
+            # 0 - x, not -x: a total of 0.00 stays 0.00, never -0.00.
+            "line_total": None if total is None else Decimal(0) - total,
+            "unit_price": None if price is None else abs(price),
+        }
+    )
 
 
 # The longest receipt link kept; the ingest_log column has the same limit.
@@ -599,9 +886,14 @@ def receipt_values(metadata: ReceiptMetadata) -> dict[str, Any]:
         "payer": payment.payer if payment else None,
         "kind": metadata.kind,
         "confidence": metadata.confidence,
+        # A whole set, never None: an empty one is a result too.
+        "line_items": metadata.item_set(),
     }
     for name, value in metadata.field_confidence.model_dump().items():
         values[f"field_confidence.{name}"] = value
+    if not values["line_items"].items:
+        # There is no list for it to describe.
+        values["field_confidence.line_items"] = None
     return values
 
 

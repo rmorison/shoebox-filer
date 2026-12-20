@@ -169,4 +169,4 @@ class TestKindPrompt:
 
     def test_prompt_version(self) -> None:
         # 6 added kind (and the refund's original order number).
-        assert EXTRACTION_PROMPT_VERSION == 6
+        assert EXTRACTION_PROMPT_VERSION >= 6

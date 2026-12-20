@@ -6,6 +6,7 @@ is now, the new extraction and the receipt's extraction history.
 
 from __future__ import annotations
 
+import functools
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -13,8 +14,13 @@ from uuid import UUID
 
 import pytest
 
-from receipt_index.models import FieldConfidence, Receipt, ReceiptMetadata
-from receipt_index.reextract import History, plan_changes
+from receipt_index import reextract
+from receipt_index.models import FieldConfidence, ItemSet, Receipt, ReceiptMetadata
+from receipt_index.reextract import History
+
+# These runs read no items, and the receipt already says so: the items' own
+# rules are tested in test_line_items.py.
+plan_changes = functools.partial(reextract.plan_changes, stored=ItemSet("incomplete"))
 
 _NOW = datetime(2026, 1, 15, tzinfo=UTC)
 _NO_HISTORY = History(ingested=False, applied=frozenset())

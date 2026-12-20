@@ -48,6 +48,9 @@ class StubAnthropic:
     # Overrides the answer's stop reason (as "max_tokens" or
     # "model_context_window_exceeded" would end it).
     stop_reason: str | None = None
+    # One (tool_input, stop_reason) per request, for a run that makes
+    # several; when they run out, the last one stays.
+    turns: list[tuple[dict[str, Any], str | None]] = field(default_factory=list)
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -186,6 +189,8 @@ def stub_api(
             length = int(self.headers["content-length"])
             body = json.loads(self.rfile.read(length))
             stub.requests.append(body)
+            if stub.turns:
+                stub.tool_input, stub.stop_reason = stub.turns.pop(0)
             bearer = self.headers.get("authorization", "")
             stub.api_keys.append(
                 self.headers.get("x-api-key") or bearer.removeprefix("Bearer ") or None

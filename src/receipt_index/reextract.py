@@ -11,6 +11,7 @@ The rendition is never renamed here: renaming belongs to the evidence store.
 
 from __future__ import annotations
 
+import functools
 import logging
 from dataclasses import dataclass, field
 from datetime import date
@@ -27,6 +28,7 @@ from receipt_index.locks import item_lock
 from receipt_index.models import (
     FAILED_RUN_KEY,
     MIN_RECEIPT_CONFIDENCE,
+    ItemSet,
     receipt_values,
     redacted_traceback,
 )
@@ -34,10 +36,12 @@ from receipt_index.refunds import RULE_FIELDS, link_by_rule
 from receipt_index.repository import (
     get_cleared_fields,
     get_extraction_history,
+    get_line_items,
     has_linked_refunds,
     insert_extraction,
     is_current,
     lock_receipt,
+    replace_line_items,
     update_receipt_fields,
 )
 from receipt_index.store import rendition_ref
@@ -47,8 +51,8 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     import psycopg
-    from pydantic_ai import Agent
 
+    from receipt_index.extraction import ReceiptAgent
     from receipt_index.models import (
         ExtractionResult,
         RawReceipt,
@@ -79,6 +83,7 @@ _CONFIDENCE_OF: dict[str, tuple[str, ...]] = {
     "field_confidence.order_number": ("order_number",),
     "field_confidence.payment": ("payment_method", "payment_last4", "payer"),
     "field_confidence.kind": ("kind",),
+    "field_confidence.line_items": ("line_items",),
 }
 
 # Fields that are NOT NULL with a default: empty while they hold the default
@@ -115,12 +120,27 @@ def _same(old: Any, new: Any) -> bool:
     return bool(old == new)
 
 
+def _may_replace_items(stored: ItemSet, new: ItemSet, *, replaceable: bool) -> bool:
+    """Whether a run's items may take the place of the stored ones.
+
+    With none stored, whatever the run found is written, its state included.
+    An empty result never clears a list, and an incomplete one never
+    replaces a complete one.
+    """
+    if not stored.items:
+        return True
+    worse = stored.state == "complete" and new.state != "complete"
+    return replaceable and bool(new.items) and not worse
+
+
 def plan_changes(
     receipt: Receipt,
     metadata: ReceiptMetadata,
     history: History,
     *,
     overwrite: bool,
+    stored: ItemSet,
+    kind_fixed: bool = False,
 ) -> dict[str, tuple[Any, Any]]:
     """The fields a run writes, as ``name -> (old, new)``.
 
@@ -146,9 +166,13 @@ def plan_changes(
     - ``overwrite`` replaces the overall ``confidence`` when anything else
       changes; fill-only never writes it.
     - A null result never clears a value, and an unchanged value isn't listed.
+    - ``stored`` is the receipt's list of items, written as one value under
+      the rules in ``_may_replace_items``. What the run gives depends on the
+      kind the receipt ends up with (``ReceiptMetadata.item_set``).
+    - ``kind_fixed`` keeps the stored kind, as a hand edit would.
     """
     values = receipt_values(metadata)
-    manual = set(receipt.manual_fields)
+    manual = set(receipt.manual_fields) | ({"kind"} if kind_fixed else set())
     legacy = not history.ingested
     old_prompt = (
         legacy and not receipt.field_confidence and "amount" not in history.applied
@@ -169,7 +193,7 @@ def plan_changes(
 
     changes: dict[str, tuple[Any, Any]] = {}
     for name, new in values.items():
-        if name in _CONFIDENCE_OF or name == "confidence" or name in manual:
+        if name in (*_CONFIDENCE_OF, "confidence", "line_items") or name in manual:
             continue
         current = _current(receipt, name)
         if new is None or _same(current, new):
@@ -177,14 +201,24 @@ def plan_changes(
         if allowed(name, current):
             changes[name] = (current, new)
 
+    kind = changes["kind"][1] if "kind" in changes else receipt.kind
+    items = values["line_items"] = metadata.item_set(kind)
+    values["field_confidence.line_items"] = (
+        metadata.field_confidence.line_items if items.items else None
+    )
+    replaceable = overwrite and (legacy or "line_items" in history.applied)
+    if items != stored and _may_replace_items(stored, items, replaceable=replaceable):
+        changes["line_items"] = (stored, items)
+
+    def held(name: str) -> Any:
+        return stored if name == "line_items" else _current(receipt, name)
+
     for name, group in _CONFIDENCE_OF.items():
         if name in manual or any(f in manual for f in group):
             continue
         new = values[name]
         current = _current(receipt, name)
-        after = {
-            f: changes[f][1] if f in changes else _current(receipt, f) for f in group
-        }
+        after = {f: changes[f][1] if f in changes else held(f) for f in group}
         group_changed = any(f in changes for f in group)
         if (
             group_changed
@@ -214,6 +248,8 @@ def plan_changes(
 
 
 def _jsonable(value: Any) -> Any:
+    if isinstance(value, ItemSet):
+        return value.to_json()
     if isinstance(value, Decimal):
         return str(value)
     if isinstance(value, date):
@@ -377,25 +413,28 @@ def _apply(
     # when no run ever applied it (ingest found it empty).
     applied |= get_cleared_fields(conn, receipt.id)
     gated = metadata.confidence < _MIN_CONFIDENCE
-    changes = (
-        {}
-        if gated
-        else plan_changes(
-            current,
-            metadata,
-            History(ingested=ingested, applied=frozenset(applied)),
-            overwrite=overwrite,
-        )
+    plan = functools.partial(
+        plan_changes,
+        current,
+        metadata,
+        History(ingested=ingested, applied=frozenset(applied)),
+        overwrite=overwrite,
+        stored=get_line_items(conn, receipt.id),
     )
+    changes = {} if gated else plan()
     kind_kept = None
     if "kind" in changes and (
         current.refund_of is not None or has_linked_refunds(conn, current.id)
     ):
         # A linked refund, or a purchase with linked refunds, keeps its kind
         # (ck_receipts_refund_of_kind refuses the first): a person unlinks it.
-        kind_kept = changes.pop("kind")[1]
-        changes.pop("field_confidence.kind", None)
-    columns = {k: new for k, (_, new) in changes.items() if "." not in k}
+        # Planned again, since the items depend on the kind that stays.
+        kind_kept = changes["kind"][1]
+        changes = plan(kind_fixed=True)
+    items = changes.get("line_items")
+    columns = {
+        k: new for k, (_, new) in changes.items() if "." not in k and k != "line_items"
+    }
     entries = {k.split(".", 1)[1]: new for k, (_, new) in changes.items() if "." in k}
     if columns or entries:
         confidence = {**current.field_confidence, **entries}
@@ -406,6 +445,8 @@ def _apply(
             # A None entry is a stale one the run removes.
             {k: v for k, v in confidence.items() if v is not None} if entries else None,
         )
+    if items is not None:
+        replace_line_items(conn, receipt.id, items[1])
     insert_extraction(
         conn,
         receipt_id=receipt.id,
@@ -439,7 +480,7 @@ def reextract_receipt(
     *,
     pool: SourcePool | None,
     store: EvidenceStore,
-    agents: Mapping[str, Agent[None, ReceiptMetadata]],
+    agents: Mapping[str, ReceiptAgent],
     llm_model: str,
     overwrite: bool = False,
     force: bool = False,
@@ -526,7 +567,7 @@ def run_reextract(
     *,
     pool: SourcePool | None,
     store: EvidenceStore,
-    agents: Mapping[str, Agent[None, ReceiptMetadata]],
+    agents: Mapping[str, ReceiptAgent],
     llm_model: str,
     overwrite: bool = False,
     force: bool = False,

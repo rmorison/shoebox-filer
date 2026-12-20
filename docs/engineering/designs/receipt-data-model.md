@@ -152,9 +152,9 @@ Existing rows get `paid_amount = NULL` and keep working through the fallback. Re
 One extraction call returns every field. The output model grows ticket by ticket; at the end it is:
 
 ```python
-class LineItem(BaseModel):
-    description: str = Field(min_length=1)
-    quantity: Decimal | None = Field(default=None, gt=0)
+class LineItem(BaseModel):                # as cleaned; see section 5
+    description: str
+    quantity: Decimal | None = None
     unit_price: Decimal | None = None
     line_total: Decimal | None = None   # negative for a discount line
     sku: str | None = None              # SKU, part or product number
@@ -189,6 +189,7 @@ class ReceiptMetadata(BaseModel):
     kind: Literal["purchase", "refund", "credit", "statement"] = "purchase"
     receipt_document: str | None = None             # attachment file name, or "body"
     line_items: list[LineItem] = Field(default_factory=list)
+    line_items_complete: bool = False
     confidence: float = Field(ge=0.0, le=1.0)        # is this a receipt at all
     field_confidence: FieldConfidence
 ```
@@ -201,9 +202,19 @@ Both system prompts (email and document) change in the same way:
 
 - `amount` is described as the order, invoice or statement total, and `paid_amount` by the rules in [Meaning of each amount](#meaning-of-each-amount). Today's "for multi-item orders, use the total amount" line goes.
 - Each field gets a confidence from 0 to 1, with an instruction to go below 0.5 when a figure is inferred rather than printed.
-- Later tickets add order number, payment, kind and line items. The prompt asks for at most 100 line items. The model doesn't enforce the cap, so that a longer list never fails validation and loses the whole receipt: the pipeline keeps the first 100 and adds a note to the description.
+- Later tickets add order number, payment, kind and line items. The prompt asks for at most 100 line items. The output model doesn't enforce the cap, so that a longer list never fails validation and loses the whole receipt: cleaning keeps the first 100 and the list is marked incomplete (see [Line items](#5-line-items)).
 
 The extraction module gets a constant, `EXTRACTION_PROMPT_VERSION`, which is raised whenever the prompt or the output model changes. Each extraction run records it.
+
+#### The output schema's size
+
+The model answers in structured output, and the API limits the schema: at most 16 parameters that are nullable or a union, and 24 optional ones, in the whole request. Past either, it refuses every request. The fields above use 14 and 15 of them. The items are therefore asked for with every field a required string, `""` where nothing is printed, and turned into numbers by the cleaning. A unit test counts both on the real request; a new field should be checked against it first.
+
+#### Output limit
+
+A receipt's reading may use at most 10,000 output tokens, thinking included (`EXTRACTION_OUTPUT_TOKENS`). 100 items take about 5,000, and at 56 tokens a second or more the limit is reached inside the 180-second request timeout.
+
+A receipt that reaches it is read once more by a paired agent with the same model and settings, whose prompt and output model don't mention items. The receipt keeps its vendor, amounts and date, its items are `incomplete`, and the tokens of both calls are counted. If the second reading is cut off too, the item fails as a content failure. An item makes two model requests at most, as before: a cut-off after an output retry isn't read again, and the second reading gets no retry of its own, so the item timeout's arithmetic still holds.
 
 #### Confidence
 
@@ -213,18 +224,17 @@ These values are the model's own estimate, not a measured probability. They are 
 
 #### Cost per receipt
 
-The configured model is Claude Haiku 4.5, at list prices (October 2026) of $1 per million input tokens and $5 per million output tokens. The devtest database holds no real receipts, so these figures are estimates; ticket 1 measures them.
+The configured model is Claude Haiku 5.5 at medium effort, at list prices (December 2026) of $0.10 per million input tokens and $0.50 per million output tokens for prompts up to 100,000 tokens, and five times as much for longer ones. Thinking is billed as output. Line items add, by estimate at four characters a token:
 
-The table predates the move to Claude Haiku 5.5 at medium effort, whose thinking tokens are billed as output, so its figures no longer describe the configured model. Ticket 3's fields add roughly 40 to 60 output tokens a receipt and about 250 input tokens of prompt; ticket 5's kind adds about 200 input tokens of prompt and 10 to 15 output tokens; the measured averages come from the query below, by `llm_model`, after each ticket is deployed.
+| | Extra tokens | Extra cost |
+|---|---|---|
+| Every receipt: the longer prompt and schema | about 500 in | $0.00005 |
+| Each item | 35 to 50 out | about $0.00002 |
+| A receipt with 5 items | 500 in, 250 out | about $0.0002 |
+| A receipt with 100 items | 500 in, 5,000 out | about $0.0026 |
+| The limit reached and the receipt read again | 10,000 out, plus a normal reading | about $0.005, plus a normal reading |
 
-| | Input tokens | Output tokens | Cost |
-|---|---|---|---|
-| Today (estimate) | about 2,500 | about 150 | about $0.003 |
-| Ticket 1 (paid amount, field confidence) | about 2,700 | about 200 | about $0.004 |
-| All fields, 5 line items | about 2,900 | about 400 | about $0.005 |
-| All fields, 30 line items | about 2,900 | about 1,300 | about $0.009 |
-
-Input grows by the longer prompt only. Output grows by about 35 tokens per line item, which is most of the added cost. A scanned document sent to vision costs more on input (on the order of 1,500 to 3,000 tokens a page) whatever the fields. At these rates re-extracting 1,000 receipts costs roughly $5 to $10.
+So 1,000 receipts of 5 items each add about $0.18. How much more the model thinks when it lists items isn't in these figures. `scripts/measure_line_items.py` measures it: it reads six made-up receipts with the real model and prints the tokens, the speed, and whether each list came back as expected. Run it again after a change of model, prompt or limit. A scanned document sent to vision costs more on input (on the order of 1,500 to 3,000 tokens a page) whatever the fields.
 
 Ticket 1 reports the measured averages before and after, from the `ingest_log` token columns that already exist:
 
@@ -427,13 +437,18 @@ Deleting a receipt deletes its history with it (`ON DELETE CASCADE`), which is t
 ### 5. Line items
 
 ```sql
+ALTER TABLE receipt.receipts
+    ADD COLUMN IF NOT EXISTS line_items_state TEXT,
+    ADD CONSTRAINT ck_receipts_line_items_state
+        CHECK (line_items_state IN ('none', 'complete', 'incomplete'));
+
 CREATE TABLE IF NOT EXISTS receipt.line_items (
     id           UUID NOT NULL DEFAULT uuidv7(),
     receipt_id   UUID NOT NULL,
     position     SMALLINT NOT NULL,
     description  TEXT NOT NULL,
     quantity     NUMERIC(12,3),
-    unit_price   NUMERIC(12,2),
+    unit_price   NUMERIC(14,4),
     line_total   NUMERIC(12,2),
     sku          TEXT,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -442,7 +457,13 @@ CREATE TABLE IF NOT EXISTS receipt.line_items (
     CONSTRAINT fk_line_items_receipt FOREIGN KEY (receipt_id)
         REFERENCES receipt.receipts (id) ON DELETE CASCADE,
     CONSTRAINT uq_line_items_receipt_position UNIQUE (receipt_id, position),
-    CONSTRAINT ck_line_items_quantity_positive CHECK (quantity IS NULL OR quantity > 0)
+    CONSTRAINT ck_line_items_position_positive CHECK (position > 0),
+    CONSTRAINT ck_line_items_description_not_blank
+        CHECK (btrim(description) <> ''),
+    CONSTRAINT ck_line_items_quantity_positive CHECK (quantity > 0),
+    -- The B-tree index refuses a value of more than about 2,700 bytes.
+    CONSTRAINT ck_line_items_sku_length
+        CHECK (char_length(sku) BETWEEN 1 AND 100)
 );
 
 CREATE INDEX IF NOT EXISTS idx_line_items_sku ON receipt.line_items (sku);
@@ -450,11 +471,73 @@ CREATE INDEX IF NOT EXISTS idx_line_items_description
     ON receipt.line_items USING gin (description gin_trgm_ops);
 ```
 
-- `position` keeps the document's order.
-- A discount line has a negative `line_total`. Tax, shipping and tip are not line items; they are part of the paid amount.
-- Quantities, unit prices and totals are stored as extracted, with no check that they multiply out, since rounding and bundles make such a check fail on real receipts. A consumer that needs consistency can test for it.
-- Writing line items replaces all of a receipt's rows in one transaction.
-- Search gains `--sku` (exact) and `--item` (substring over line-item descriptions). `show` and JSON output list the items.
+A receipt's items are one value: they are written, kept, compared and replaced as a set, always in the receipt's own transaction. One function, `replace_line_items`, writes the table and `line_items_state`. The write role may delete from this table, which it can do on no other table but `receipts`, and may not update it.
+
+**`line_items_state` says what the stored rows mean**, so that a consumer never takes a missing list for an empty one:
+
+| State | Meaning | Rows |
+|---|---|---|
+| null | Not read for items (or the schema was rolled back since) | 0 |
+| `none` | Read, and the receipt lists no items (or is a statement) | 0 |
+| `complete` | Every item the receipt lists is stored | 1 or more |
+| `incomplete` | The receipt has items, or printed item prices, that aren't stored | 0 or more |
+
+`complete` is the model's word (`line_items_complete`) plus the checks below, not proof. The model gives a flag and not a printed count, because a printed "Items: 12" usually counts units and not lines. A receipt is `incomplete` when the model says so, when cleaning dropped an item or a printed price, when it lists more than 100 items, and when it was read without items at the output limit. An attachment whose content isn't sent to the model is marked "(content not included)" in the prompt, so that the model doesn't call a list complete when some of it may be in a file it never saw.
+
+**What is an item.** Goods and services, in the document's order (`position`). A discount on its own line is an item with a negative `line_total`. Tax, shipping, tips, order-wide fees, totals and payments aren't items, so items needn't add up to `amount` or `paid_amount`. Quantities, unit prices and totals are stored as printed, with no check that they multiply out, since rounding and bundles make such a check fail on real receipts. `unit_price` has four decimals for fuel and parts prices.
+
+**Cleaning.** The model's items are cleaned before validation, so a bad value in them can't fail the receipt or cost a second call. (An answer that isn't valid JSON still can, as for any field.) What is stored, in the table and in `extractions.output`, is the cleaned list:
+
+| The model returns | Stored | Set `incomplete`? |
+|---|---|---|
+| No description, or one that is blank or isn't text | The item is dropped | Yes |
+| A description over 300 characters | Its first 300 | No |
+| Control characters | Spaces | No |
+| A card number in a description | `ending 1234` | No |
+| A negative quantity | The quantity without its sign | No |
+| A quantity of zero, not a number, or too large | Null | No |
+| A price or total with a currency sign or thousands commas | The number | No |
+| A price or total that still isn't a number, or is too large | Null | Yes |
+| More decimals than the column holds | Rounded half up | No |
+| A SKU that is blank, over 100 characters, or not text or a whole number | Null | No |
+| A SKU of more than 13 digits that the card check matches | Null | No |
+| More than 100 items | The first 100 | Yes |
+
+The card check matches about one in ten numbers of 13 to 19 digits by chance, so a SKU of up to 13 digits, which covers ordinary barcodes, skips it. The price is that an old 13-digit card number printed as a SKU would be kept, and that about one in ten 14-digit carton codes is lost. Gift card codes, licence keys and activation codes have no shape that code can recognise: leaving them out rests on the prompt alone. Items are also kept out of the errors raised when another field is missing or wrong, which quote their input into the log and the failed run's history. That holds for answers in the shape the schema asks for, which the API enforces.
+
+**Two rules run when the set is written**, where the kind the receipt ends up with is known (a hand edit or a refund link can keep a kind the run disagrees with):
+
+- A `statement` stores no items, and its state is `none`. When the run read a statement but the receipt keeps another kind, an empty list is `incomplete`, since the model was told to list none.
+- On a `refund` or `credit` whose line totals add up to less than zero, every line total changes sign and unit prices become positive, so that returned items are positive as the receipt's own amounts are.
+
+A later change of kind leaves the stored items as they are.
+
+**Re-extraction** treats the set as one field, `line_items`, with two rules of its own:
+
+| Stored rows | The run read | Default run | `--overwrite` |
+|---|---|---|---|
+| None | Anything | Written, with its state | Same |
+| Some, `complete` | Items, `complete` | Kept | Replaced, if different |
+| Some, `complete` | Items, `incomplete` | Kept | Kept: a worse list never replaces a full one |
+| Some, `incomplete` | Items | Kept | Replaced, if different |
+| Some | No items | Kept | Kept: an empty result never clears |
+
+Only stored rows, and a `complete` list, are protected:
+
+- With no rows stored, the latest run's state is written. A receipt marked `none` can become `incomplete` when a later run lists nothing and doesn't say the list is complete. No item is lost, and `incomplete` is the cautious answer.
+- Under `--overwrite`, an `incomplete` list can be replaced by a shorter `incomplete` one. Neither is known to be better, and the old one is kept in the history.
+
+Writing a set always updates the `receipts` row, so `updated_at` moves with the items.
+
+**The history can differ from the table, on purpose.** `extractions.output` holds the items as read and cleaned, before the two rules above. `extractions.replaced` holds the old set exactly as it was stored, state and rows, so that is what undoing a run by hand uses.
+
+**Known limit: a stored PDF can be less than the email was.** Re-extraction from a rendition sees one document, and nothing in the prompt says whether the email had others. A list read that way can be called `complete` when another attachment held more items.
+
+**Known limit: a refund with no line totals keeps its signs.** The sign rule looks at line totals only, so negative unit prices on a refund that prints no totals stay negative.
+
+**Known limit: a second copy's items are dropped.** When an item joins an existing receipt as a duplicate, nothing extracted from it is applied, its items included. So when an email that lists no items arrives first and a scan that does is joined to it, the receipt has no items, and its state describes the copy it was read from. To recover them, `unlink` the scan's provenance record, which reads it again into a receipt of its own, then `link` the email's record to that receipt. Between the two steps the purchase counts twice in totals, and the second is refused if the email's receipt has hand edits. Merging two receipts moves no items: each keeps its own.
+
+Still to be built: search by `--sku` (exact) and `--item` (substring over line-item descriptions), and the items in `show` and JSON output.
 
 ### 6. Refunds and returns
 
@@ -657,6 +740,7 @@ For reference, the columns this design adds to `receipt.receipts`:
 | `payer` | `TEXT` | 3 |
 | `kind` | `TEXT`, default `purchase` | 5 |
 | `refund_of` | `UUID`, references `receipts` | 5 |
+| `line_items_state` | `TEXT`: `none`, `complete` or `incomplete`; null when never read | 4 |
 | `signed_amount` | `NUMERIC(12,2)`, generated from `kind` and the amounts | 5 |
 | `search_document` | `TSVECTOR` | 6 |
 
@@ -698,7 +782,7 @@ Tickets 3 to 8 can run partly in parallel once their dependencies are merged; ti
 
 ### Unit tests
 
-- Output model validation: `paid_amount` bounds, `last4` format, line-item quantities, the 100-item cap, field confidence ranges.
+- Output model validation: `paid_amount` bounds, `last4` format, line-item cleaning, the 100-item cap, the output schema's size, field confidence ranges.
 - Prompt text: each rule for the paid amount is present (a guard against an edit dropping one).
 - Effective amount: search filters and sort use paid amount, then total.
 - Re-extraction rules: fill-only versus `--overwrite`, `manual_fields` never written, the confidence gate, skipping receipts at the current prompt version, input preference order.
@@ -739,7 +823,7 @@ The devtest database holds no real receipts, so this check runs in production af
 | A re-extraction run overwrites good values with worse ones | Lost data | Fill-only by default, `--overwrite` prints every change, manual fields are never written, every run's output is kept in `extractions` |
 | Re-extraction cost grows with the back catalogue and with each prompt change | Spend | `--dry-run` estimates first, the prompt version and model skip what is current, the suggested two runs |
 | The source item is gone (message deleted, file moved) | Re-extraction falls back to the rendition, which can be less complete | The rendition path; originals from the evidence store remove this risk for new receipts |
-| Long orders produce long output | Truncated output or failed validation | The 100-item cap and an output token limit large enough for it |
+| Long orders produce long output | Truncated output or failed validation | The 100-item cap, an output token limit large enough for it, and a second reading without items when it is reached |
 | Tags drift or multiply | Tags stop mapping to tracking codes | Controlled vocabulary; only a person can define a tag |
 | An agent applies wrong tags or links | Bad coding of receipts | Every change is in the history with its actor and can be undone; the annotate role limits what an agent can change |
 | An email falsely claims to be a refund for a known order | A purchase's net paid is too low | Every automatic link is an event, `refund list` shows links, `refund unlink` undoes one |

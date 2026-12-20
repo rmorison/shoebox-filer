@@ -12,9 +12,15 @@ from __future__ import annotations
 from typing import Any
 
 from receipt_index.models import FieldConfidence
-from receipt_index.reextract import History, plan_changes
+from receipt_index.reextract import History
 
-from .test_reextract_rules import _INGESTED, _NO_HISTORY, _meta, _receipt
+from .test_reextract_rules import (
+    _INGESTED,
+    _NO_HISTORY,
+    _meta,
+    _receipt,
+    plan_changes,
+)
 
 _FC = {"vendor": 0.95, "amount": 0.9, "paid_amount": 0.8, "date": 0.9}
 

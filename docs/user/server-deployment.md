@@ -923,6 +923,18 @@ Rebuild the image on **every** `playwright` version bump — the browser build i
 
 After an upgrade that touched the renderer, the Dockerfile, or the config, re-run Gates A–D before walking away. After an upgrade that changed the MCP tools, restart each MCP client ([section 10](#10-read-only-mcp-server)).
 
+**The release with receipt migration 000025 (line items)** needs no extra step. From then on, new receipts have the items they list read and stored; this release has no command that shows them yet. Its prompt is new too, so every receipt already in the index counts as out of date for `reextract`. Nothing is re-read on its own, but a run with `--all` would select the whole catalogue. Try `--dry-run` first. Until ten runs have used the new prompt, its estimate comes from receipts read without items, so it is a little low.
+
+To go back to the release before it, in this order:
+
+1. Stop `ingest` and `scheduler`, with the idle check, as above. The new release fails on the old schema.
+2. Still on the release you are leaving, which has the migration's down file, take the receipt directory to version 24: `goto 24`, as [8.7](#87-recording-renditions-after-the-provenance-schema) shows. This drops every stored item.
+3. Check out the previous release, `build`, then `up -d`. Where the scheduler must stay off, start the stack as [8.6](#86-with-the-scheduler-stopped) says instead, and skip the idle check in step 1.
+
+To upgrade again later, run `git switch main` first, then 8.1 from the start. Its first check prints `DETACHED` until you do; the routes in 8.9 are for a cutover rollback, not this one.
+
+The extraction history keeps what each run read, but upgrading again doesn't put the items back. Those receipts also count as up to date, since the history says they were read with this prompt, so only `reextract --force` reads them again.
+
 ### 8.2 DLQ recovery
 
 A failed item is retried automatically: a transient failure (the LLM overloaded or rate-limited, a network error) after 30 seconds to 15 minutes without using up an attempt, a content failure after 5 and then 30 minutes. The third content failure is **terminal**, and a skipped item (judged not a receipt) is never retried automatically. See [Retries](cli-reference.md#retries) in the CLI reference. Terminal and skipped items stay where they are until they are requeued by hand with `receipt-index retry`. Nothing in `ingest_log` is ever deleted: a requeue adds a `queued` record, and the next `ingest` runs the item again.

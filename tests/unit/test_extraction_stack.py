@@ -19,13 +19,20 @@ import pytest
 from pydantic_ai.exceptions import ContentFilterError
 
 from receipt_index.config import LlmConfig
+from receipt_index.errors import classify
 from receipt_index.extraction import (
     ExtractionRefusedError,
     create_extraction_agent,
     extract_from_rendition,
     extract_metadata,
 )
-from receipt_index.models import Attachment, RawReceipt
+from receipt_index.llm import ContextWindowExceededError
+from receipt_index.models import (
+    Attachment,
+    ItemSet,
+    RawReceipt,
+    redacted_traceback,
+)
 from tests.pdfs import make_pdf
 from tests.unit.conftest import STUB_INPUT_TOKENS, STUB_OUTPUT_TOKENS
 
@@ -282,3 +289,145 @@ def test_order_number_and_payment_through_locked_stack(stub: StubAnthropic) -> N
     schema = json.dumps(request.get("tools") or request["output_config"]["format"])
     assert '"order_number"' in schema
     assert '"transfer"' in schema  # the payment method enum
+
+
+# ---------------------------------------------------------------------------
+# Line items and the output limit
+# ---------------------------------------------------------------------------
+
+_ITEMS = [
+    {"description": "Hex bolts", "quantity": 2, "line_total": "24.98"},
+    {"description": "Loyalty discount", "line_total": "-2.50"},
+]
+_WITH_ITEMS = {**_OUTPUT, "line_items": _ITEMS, "line_items_complete": True}
+# No vendor, so invalid: the agent asks for it again once.
+_INVALID = {k: v for k, v in _WITH_ITEMS.items() if k != "vendor"}
+
+
+def _asks_for_items(request: dict[str, Any]) -> bool:
+    text = json.dumps([request["system"], request["output_config"]["format"]])
+    assert ("line_items" in text) == ("line_total" in text)
+    return "line_items" in text
+
+
+def test_items_come_back_through_the_locked_stack(stub: StubAnthropic) -> None:
+    stub.tool_input = _WITH_ITEMS
+    agent = create_extraction_agent(api_key=_KEY, model=_MODEL)
+
+    result = extract_metadata(_email(), agent=agent)
+
+    _assert_result(result)
+    _assert_request(stub)
+    items = result.metadata.item_set()
+    assert items.state == "complete"
+    assert [str(i.line_total) for i in items.items] == ["24.98", "-2.50"]
+    assert stub.requests[0]["max_tokens"] == 10_000
+    assert _asks_for_items(stub.requests[0])
+
+
+def test_the_output_limit_reads_the_receipt_again_without_items(
+    stub: StubAnthropic,
+) -> None:
+    link = "https://example.com/receipt/1"
+    stub.turns = [
+        (_WITH_ITEMS, "max_tokens"),
+        ({**_OUTPUT, "receipt_link": link}, None),
+    ]
+    agent = create_extraction_agent(api_key=_KEY, model=_MODEL)
+
+    result = extract_metadata(_email(), agent=agent)
+
+    first, second = stub.requests
+    assert _asks_for_items(first)
+    assert not _asks_for_items(second)
+    # The same request otherwise: the receipt, the model and its settings.
+    for name in ("messages", "model", "max_tokens"):
+        assert second[name] == first[name]
+    assert second["output_config"]["effort"] == first["output_config"]["effort"]
+    assert result.metadata.vendor == "Acme Parking (U.S.), LLC"
+    assert result.metadata.receipt_link == link
+    assert result.metadata.item_set() == ItemSet("incomplete")
+    assert result.input_tokens == 2 * STUB_INPUT_TOKENS
+    assert result.output_tokens == 2 * STUB_OUTPUT_TOKENS
+    assert result.requests == 2
+
+
+@pytest.mark.parametrize(
+    "turns",
+    [
+        pytest.param([(_WITH_ITEMS, "max_tokens")] * 2, id="cut-off-twice"),
+        pytest.param(
+            [(_INVALID, None), (_WITH_ITEMS, "max_tokens")], id="cut-off-after-a-retry"
+        ),
+        pytest.param(
+            [(_WITH_ITEMS, "max_tokens"), (_INVALID, None)], id="second-is-invalid"
+        ),
+        pytest.param([(_INVALID, None)] * 2, id="invalid-twice"),
+    ],
+)
+def test_never_more_than_two_requests(
+    stub: StubAnthropic, turns: list[tuple[dict[str, Any], str | None]]
+) -> None:
+    stub.turns = list(turns)
+    agent = create_extraction_agent(api_key=_KEY, model=_MODEL)
+
+    with pytest.raises(Exception) as caught:
+        extract_metadata(_email(), agent=agent)
+
+    assert classify(caught.value) == "content"
+    assert len(stub.requests) == 2
+    assert "Hex bolts" not in redacted_traceback(caught.value)
+
+
+def test_a_full_context_window_is_not_read_again(stub: StubAnthropic) -> None:
+    stub.stop_reason = "model_context_window_exceeded"
+    agent = create_extraction_agent(api_key=_KEY, model=_MODEL)
+
+    with pytest.raises(ContextWindowExceededError) as caught:
+        extract_metadata(_email(), agent=agent)
+
+    assert classify(caught.value) == "content"
+    assert len(stub.requests) == 1
+
+
+def test_a_refusal_on_the_second_reading(stub: StubAnthropic) -> None:
+    # The first answer is cut off; the second declines.
+    stub.turns = [(_WITH_ITEMS, "max_tokens"), (_OUTPUT, "refusal")]
+    agent = create_extraction_agent(api_key=_KEY, model=_MODEL)
+
+    with pytest.raises(ExtractionRefusedError):
+        extract_metadata(_email(), agent=agent)
+
+
+def _parameters(schema: Any) -> tuple[list[str], list[str]]:
+    """The schema's nullable or union parameters, and its optional ones."""
+    unions: list[str] = []
+    optional: list[str] = []
+    if isinstance(schema, dict):
+        for name, value in (schema.get("properties") or {}).items():
+            if "anyOf" in value or isinstance(value.get("type"), list):
+                unions.append(name)
+            if name not in schema.get("required", []):
+                optional.append(name)
+    children = schema.values() if isinstance(schema, dict) else schema
+    for child in children if isinstance(schema, dict | list) else ():
+        below = _parameters(child)
+        unions += below[0]
+        optional += below[1]
+    return unions, optional
+
+
+def test_the_output_schemas_fit_the_apis_limits(stub: StubAnthropic) -> None:
+    # Structured outputs take at most 16 union parameters and 24 optional ones
+    # per request; past either, the API answers every request with a 400. The
+    # stub accepts anything, so nothing else here would notice.
+    stub.turns = [(_WITH_ITEMS, "max_tokens"), (_OUTPUT, None)]
+    agent = create_extraction_agent(api_key=_KEY, model=_MODEL)
+    extract_metadata(_email(), agent=agent)
+
+    assert len(stub.requests) == 2
+    for request in stub.requests:
+        unions, optional = _parameters(request["output_config"]["format"]["schema"])
+        assert "paid_amount" in unions and "paid_amount" in optional
+        assert len(unions) <= 16, unions
+        assert len(optional) <= 24, optional

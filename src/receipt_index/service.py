@@ -67,12 +67,11 @@ if TYPE_CHECKING:
 
     import psycopg
     from imapclient import IMAPClient
-    from pydantic_ai import Agent
 
     from receipt_index.adapters.base import SourceAdapter
     from receipt_index.config import SourceConfig
+    from receipt_index.extraction import ReceiptAgent
     from receipt_index.locks import SourceLock
-    from receipt_index.models import ReceiptMetadata
     from receipt_index.retries import RetryPolicy
     from receipt_index.statements import StatementAgents
     from receipt_index.store import EvidenceStore
@@ -448,7 +447,7 @@ class Worker:
         clock: ItemClock,
         open_conn: Callable[[], psycopg.Connection[dict[str, Any]]],
         adapter_factory: Callable[[SourceConfig], SourceAdapter],
-        agents: Mapping[str, Agent[None, ReceiptMetadata]],
+        agents: Mapping[str, ReceiptAgent],
         store: EvidenceStore,
         llm_model: str,
         policy: RetryPolicy,
@@ -811,7 +810,7 @@ class Service:
         timings: ServeTimings,
         open_conn: Callable[[], psycopg.Connection[dict[str, Any]]],
         adapter_factory: Callable[[SourceConfig], SourceAdapter],
-        agents: Mapping[str, Agent[None, ReceiptMetadata]],
+        agents: Mapping[str, ReceiptAgent],
         store: EvidenceStore,
         llm_model: str,
         policy: RetryPolicy,

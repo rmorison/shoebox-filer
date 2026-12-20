@@ -60,7 +60,7 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 def _run_migrations(conn: psycopg.Connection[dict[str, Any]]) -> None:
     """Apply migrations inline so tests don't need golang-migrate.
 
-    Mirrors: public/000001, receipt/000001-000024 (tables, indexes and
+    Mirrors: public/000001, receipt/000001-000025 (tables, indexes and
     constraints). receipt/000014, 000019, 000020, 000022 and 000024 hold
     grants only. The
     grants are not applied here, since CI's Postgres has no application roles;
@@ -267,6 +267,10 @@ def _run_migrations(conn: psycopg.Connection[dict[str, Any]]) -> None:
     # Run from the migration file, up to its grants marker (the grants are in
     # 000024).
     conn.execute(_schema_part("receipt", "000023"))
+
+    # receipt/000025 — line_items and receipts.line_items_state. Run from the
+    # migration file, up to its grants.
+    conn.execute(_schema_part("receipt", "000025"))
     conn.commit()
 
 

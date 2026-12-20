@@ -25,6 +25,7 @@ from receipt_index.fetching import SourcePool
 from receipt_index.models import (
     ExtractionResult,
     FieldConfidence,
+    ItemSet,
     Payment,
     RawReceipt,
     Receipt,
@@ -102,6 +103,8 @@ class FakeDb:
         # Purchases with a linked refund; receipts the linking rule ran on.
         self.with_refunds: set[UUID] = set()
         self.linked: list[Receipt] = []
+        # Stored items; by default what a run that reads none leaves.
+        self.items: dict[UUID, ItemSet] = {}
 
     @contextmanager
     def item_lock(self, conn: Any, source_id: str) -> Iterator[bool]:
@@ -138,6 +141,12 @@ class FakeDb:
         field_confidence: dict[str, float] | None = None,
     ) -> None:
         self.updates.append((receipt_id, columns, field_confidence))
+
+    def get_line_items(self, conn: Any, receipt_id: UUID) -> ItemSet:
+        return self.items.get(receipt_id, ItemSet("incomplete"))
+
+    def replace_line_items(self, conn: Any, receipt_id: UUID, items: ItemSet) -> None:
+        self.items[receipt_id] = items
 
     def insert_extraction(self, conn: Any, **kwargs: Any) -> None:
         self.extractions.append(kwargs)
@@ -202,6 +211,8 @@ def db(monkeypatch: pytest.MonkeyPatch) -> FakeDb:
         "lock_receipt",
         "get_extraction_history",
         "get_cleared_fields",
+        "get_line_items",
+        "replace_line_items",
         "update_receipt_fields",
         "insert_extraction",
         "has_linked_refunds",

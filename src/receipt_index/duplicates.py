@@ -240,8 +240,8 @@ def decide(
             decision.flag(row["id"], "document_hash_conflict")
 
     # Rule 3: a paid amount above zero on both sides, or nothing at all. It
-    # links only across sources (the operator's interim rule until line items
-    # exist): within one source, equal charges on one order are flagged.
+    # links only across sources (the operator's interim rule while the items
+    # aren't compared): within one source, equal charges on one order are flagged.
     if (
         facts.order_number is not None
         and facts.paid_amount is not None
