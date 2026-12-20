@@ -469,7 +469,7 @@ class TestItemFormats:
     @pytest.mark.parametrize(
         ("field", "name", "value"),
         [
-            # The smallest, the largest and the zero each column holds.
+            # As the columns give them: the smallest, the largest and zero.
             ("quantity", "Quantity", "0.001"),
             ("quantity", "Quantity", "999999999.999"),
             ("unit_price", "Unit price", "0.0000"),
@@ -498,6 +498,23 @@ class TestItemFormats:
         assert sent is not None
         assert sent["line_items"][0][field] == value
         assert re.fullmatch(_format(name), value)
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            *[
+                (name, bad)
+                for name in ("Quantity", "Unit price", "Item total")
+                for bad in ("", "1", "1.0", "1,234.000", "+1.00", "01.0000", "$1.00")
+            ],
+            ("Quantity", "-1.000"),
+            ("Quantity", "1.0000"),
+            ("Unit price", "1.00"),
+            ("Item total", "1.0000"),
+        ],
+    )
+    def test_the_documents_format_refuses(self, name: str, value: str) -> None:
+        assert not re.fullmatch(_format(name), value)
 
 
 class TestBuiltAsTheSdkBuildsIt:

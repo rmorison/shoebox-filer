@@ -73,20 +73,20 @@ Each is `null` when the receipt doesn't show it, and on receipts extracted befor
 
 ### Line items
 
-A receipt's `line_items` are the items it lists, in the order printed: `position`, `description`, `quantity`, `unit_price`, `line_total` and `sku`. Each figure is the printed one, apart from its sign and rounding. It is never worked out from the others, and it is `null` when the receipt doesn't show it or it couldn't be read. `position` counts the stored items from 1, so an item that couldn't be stored leaves no gap.
+A receipt's `line_items` are the items it lists, in the order printed: `position`, `description`, `quantity`, `unit_price`, `line_total` and `sku`. Each figure is the printed one, apart from its sign and rounding. The extraction is told never to work one out from the others, and a figure is `null` when the receipt doesn't show it or it couldn't be read. `position` counts the stored items from 1, so an item that couldn't be stored leaves no gap.
 
 `line_items_state` says what the stored list means:
 
 | State | Meaning |
 |---|---|
 | `complete` | Every item the receipt lists is stored, as far as the extraction can tell |
-| `incomplete` | The receipt has items, or printed item prices, that aren't stored. The list can be empty |
-| `none` | The receipt lists no items |
+| `incomplete` | The receipt has items, or printed item prices, that aren't stored or may not be. The list can be empty |
+| `none` | The receipt lists no items, or it was a statement when it was read |
 | `null` | The receipt was never read for items. [Re-extract](#reextract) it to read them |
 
-Split an order by its items only when the state is `complete`. Even then they needn't add up to `amount` or `paid_amount`, because tax, shipping and tips aren't items. A discount on its own line is an item with a negative `line_total`. A `statement` is read as having no items.
+Split an order by its items only when the state is `complete` and every item has a `line_total`: a `null` total is unknown, not zero. Even then they needn't add up to `amount` or `paid_amount`, because tax, shipping and tips aren't items. A discount on its own line is an item with a negative `line_total`. A `statement` is read as having no items.
 
-When items are stored on a refund or credit, returned items are normally positive, as its amounts are: if the line totals add up to less than zero, every total changes sign and unit prices become positive. Without line totals, unit prices can stay negative. Signs are set when the items are stored: changing the kind later, with [`edit`](#edit) for example, changes neither the items nor their signs.
+When items are stored on a refund or credit, returned items are normally positive, as its amounts are: if the line totals add up to less than zero, every total changes sign and unit prices become positive. Without line totals, unit prices can stay negative. Signs are set when the items are stored: changing the kind later, with [`edit`](#edit) for example, changes neither the items, nor their signs, nor the state. The [receipt read contract](../engineering/designs/receipt-read-contract.md#line-items) lists what to check before splitting.
 
 When an incoming email or scan joins an existing receipt as a [duplicate](#duplicates), the items it lists aren't added: the receipt keeps the list, and the state, of the copy it was read from.
 

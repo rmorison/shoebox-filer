@@ -63,10 +63,10 @@ Each entry of `line_items` carries these fields under the contract:
 | Field | JSON type | Meaning |
 |---|---|---|
 | `position` | integer | Its place in the stored list, from 1, in document order. An item that couldn't be stored leaves no gap |
-| `description` | string | The item as the receipt names it, never blank |
+| `description` | string | The item as the receipt names it, cleaned (a card number is masked) and cut if long. Never blank |
 | `quantity` | string or null | A quantity. Null when none was printed, or the printed one couldn't be used |
 | `unit_price` | string or null | A unit price. Null when none was read |
-| `line_total` | string or null | An item total, negative for a discount on its own line. Null when none was read |
+| `line_total` | string or null | An item total. It can be negative, for example for a discount on its own line. Null when none was read |
 | `sku` | string or null | The SKU, part or product number. Null when none was printed, or the printed one couldn't be used |
 
 `line_items_state` says what the stored list means:
@@ -74,19 +74,26 @@ Each entry of `line_items` carries these fields under the contract:
 <!-- receipt-contract:line-items-states -->
 | State | Meaning | Items |
 |---|---|---|
-| `complete` | Every item the receipt lists is stored, as far as the extraction can tell. A null `unit_price` or `line_total` means none was printed | 1 or more |
+| `complete` | Every item the receipt lists, and every price printed on one, is stored, as far as the extraction can tell | 1 or more |
 | `incomplete` | The receipt has items, or printed item prices, that aren't stored or may not be | 0 or more |
-| `none` | The receipt was read and lists no items, or it is a `statement` | 0 |
-| null | The receipt was never read for items | 0 |
+| `none` | The receipt was read and lists no items, or it was a `statement` when it was read | 0 |
+| null | No reading for items is stored | 0 |
 
-- **A client splits a receipt by its items only when the state is `complete`.** That state is the extraction's own judgement plus the server's checks, not proof.
+- **When a client can split a receipt by its items.** All of these hold; otherwise it treats the receipt as one amount:
+  - The state is `complete`. That is the extraction's own judgement plus the server's checks, not proof. It says the list is whole, not that every figure is there.
+  - No item's `line_total` is null. A null total is unknown, not zero, and a null `quantity` is unknown, not one.
+  - `kind` isn't `statement`.
+  - The line totals don't add up to less than zero. If they do, their signs don't fit the receipt's `kind` (see below).
 - **Items needn't add up to `amount` or `paid_amount`.** Tax, shipping, tips, order-wide fees and payments aren't items, and a gift card lowers the payment. A client that splits a payment places the difference itself.
-- **Amounts are in the receipt's `currency`.** Each figure is the printed one, apart from its sign and rounding, and is never worked out from the others. So `quantity` times `unit_price` needn't equal `line_total`.
+- **Amounts are in the receipt's `currency`.** Each figure is the printed one, apart from its sign and rounding, and the extraction is told never to work one out from the others. So `quantity` times `unit_price` needn't equal `line_total`.
 - **Signs on a refund or credit.** On a receipt that was a `refund` or `credit` when its items were stored, returned items are normally positive, as the receipt's own amounts are, and `kind` gives the direction: if the line totals add up to less than zero, every total changes sign and unit prices become positive. Without line totals, unit prices can stay negative.
 - **A `statement` is read as having no items.**
-- **Items follow the kind the receipt had when they were stored.** If `kind` changes later, they stay stored and keep their signs. So a receipt that is now a `statement` can still have items.
-- **Length.** At most the first 100 items are stored. A receipt that lists more is `incomplete`. The limit itself isn't under the contract, since the state already says when a list is cut.
-- **The list is replaced as a whole** when a receipt is read again, so `position` is an item's place in this list and not an identity to keep. The items carry no ID for that reason.
+- **Items follow the kind the receipt had when they were stored.** If `kind` changes later, the items, their signs and the state stay as they were, and no field shows that this happened:
+  - A receipt that is now a `statement` can still have items.
+  - A receipt that was a `statement` can still read `none`, though it may list items that nobody looked for.
+  - A `purchase` that is now a `refund` can have negative returned items. The check on the line totals' sum, above, finds these. It can't find the opposite change, a `refund` that is now a `purchase`.
+- **Length.** At most the first 100 items are stored, and a receipt that lists more should read `incomplete`. The extraction is asked to stop at 100 and say so, so past the limit this rests on its word. The limit itself isn't under the contract.
+- **A later reading that replaces the list replaces all of it**, so `position` is an item's place in this list and not an identity to keep. The items carry no ID for that reason.
 - **Merged receipts keep their own lists.** Merging moves no items, and the items on a copy that joins an existing receipt when it arrives aren't added to it.
 
 For example, a receipt of 33.99, 2.51 of it tax (other fields left out):
@@ -155,7 +162,7 @@ Filters combine with AND. Each is under the contract: what it matches doesn't ch
 | Field | JSON type | Meaning |
 |---|---|---|
 | `contract_version` | integer | `1` |
-| `receipts` | array | The page's receipts, in the order below, without their `line_items`: a page of 200 could hold 20,000 |
+| `receipts` | array | The page's receipts, in the order below, without their `line_items`, which could run to thousands |
 | `total` | integer | How many receipts match the filters |
 | `limit` | integer | The page size asked for |
 | `offset` | integer | The offset asked for |

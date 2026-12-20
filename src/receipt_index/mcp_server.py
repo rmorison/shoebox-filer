@@ -141,7 +141,8 @@ fields (payment_method, payment_last4, payer) are as printed on the receipt,
 and null when it doesn't show them; payment_last4 is only ever the last four
 digits. get_receipt lists a receipt's line_items;
 line_items_state, in both tools, says whether that list is complete: split an
-order by its items only when it is, and remember tax and shipping aren't items.
+order by its items only when it is and every line_total is there (null is
+unknown, not zero), and remember tax and shipping aren't items.
 search_receipts and get_receipt follow the receipt read contract
 (contract_version is in each result); a refusal from either starts with a
 code (not_found, invalid_id, invalid_argument), then ': ' and a message.
@@ -336,9 +337,10 @@ class ReceiptOut(BaseModel):
         default=None,
         description=(
             "What the receipt's stored list of items means: 'complete' (every "
-            "item it lists), 'incomplete' (items or prices are missing), 'none' "
-            "(it lists no items), or null (never read for items). get_receipt "
-            "returns the items."
+            "item it lists), 'incomplete' (items or prices are, or may be, "
+            "missing), 'none' (it lists no items, or was a statement when "
+            "read), or null (never read for items). get_receipt returns the "
+            "items."
         ),
     )
     file: FileRef
@@ -368,10 +370,10 @@ class LineItemOut(BaseModel):
     )
     line_total: str | None = Field(
         description=(
-            "Two decimals; negative for a discount. On a receipt that was a "
+            "Two decimals; can be negative, as for a discount. On a receipt that was a "
             "refund or credit when its items were stored, returned items are "
             "normally positive; changing the kind later changes no sign. Null "
-            "when none was read."
+            "when none was read: unknown, not zero."
         )
     )
     sku: str | None

@@ -482,9 +482,9 @@ A receipt's items are one value: they are written, kept, compared and replaced a
 | State | Meaning | Rows |
 |---|---|---|
 | null | Not read for items (or the schema was rolled back since) | 0 |
-| `none` | Read, and the receipt lists no items (or is a statement) | 0 |
+| `none` | Read, and the receipt lists no items (or was a statement when it was read) | 0 |
 | `complete` | Every item the receipt lists is stored | 1 or more |
-| `incomplete` | The receipt has items, or printed item prices, that aren't stored | 0 or more |
+| `incomplete` | The receipt has items, or printed item prices, that aren't stored or may not be | 0 or more |
 
 `complete` is the model's word (`line_items_complete`) plus the checks below, not proof. The model gives a flag and not a printed count, because a printed "Items: 12" usually counts units and not lines. A receipt is `incomplete` when the model says so, when cleaning dropped an item or a printed price, when the model returns more than 100 items, and when it was read without items at the output limit. An attachment whose content isn't sent to the model is marked "(content not included)" in the prompt, so that the model doesn't call a list complete when some of it may be in a file it never saw.
 
@@ -514,7 +514,7 @@ The card check matches about one in ten numbers of 13 to 19 digits by chance, so
 - A `statement` stores no items, and its state is `none`. When the run read a statement but the receipt keeps another kind, an empty list is `incomplete`, since the model was told to list none.
 - On a `refund` or `credit` whose line totals add up to less than zero, every line total changes sign and unit prices become positive, so that returned items are positive as the receipt's own amounts are.
 
-A later change of kind leaves the stored items as they are.
+A later change of kind leaves the stored items, their signs and the state as they are.
 
 **Re-extraction** treats the set as one field, `line_items`, with two rules of its own:
 
