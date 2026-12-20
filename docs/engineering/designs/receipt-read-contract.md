@@ -79,7 +79,7 @@ Each entry of `line_items` carries these fields under the contract:
 | `none` | The receipt was read and lists no items, or it was a `statement` when it was read | 0 |
 | null | No reading for items is stored | 0 |
 
-- **When a client can split a receipt by its items.** All of these hold; otherwise it treats the receipt as one amount:
+- **When a client can split a receipt by its items.** All of these hold; otherwise it doesn't use the items:
   - The state is `complete`. That is the extraction's own judgement plus the server's checks, not proof. It says the list is whole, not that every figure is there.
   - No item's `line_total` is null. A null total is unknown, not zero, and a null `quantity` is unknown, not one.
   - `kind` isn't `statement`.
@@ -88,10 +88,10 @@ Each entry of `line_items` carries these fields under the contract:
 - **Amounts are in the receipt's `currency`.** Each figure is the printed one, apart from its sign and rounding, and the extraction is told never to work one out from the others. So `quantity` times `unit_price` needn't equal `line_total`.
 - **Signs on a refund or credit.** On a receipt that was a `refund` or `credit` when its items were stored, returned items are normally positive, as the receipt's own amounts are, and `kind` gives the direction: if the line totals add up to less than zero, every total changes sign and unit prices become positive. Without line totals, unit prices can stay negative.
 - **A `statement` is read as having no items.**
-- **Items follow the kind the receipt had when they were stored.** If `kind` changes later, the items, their signs and the state stay as they were, and no field shows that this happened:
+- **Items follow the kind the receipt had when they were stored.** If `kind` changes later, the items, their signs and the state stay as they were, and no field under this contract shows that this happened:
   - A receipt that is now a `statement` can still have items.
   - A receipt that was a `statement` can still read `none`, though it may list items that nobody looked for.
-  - A `purchase` that is now a `refund` can have negative returned items. The check on the line totals' sum, above, finds these. It can't find the opposite change, a `refund` that is now a `purchase`.
+  - A `purchase` that is now a `refund` can have negative returned items. The check on the line totals' sum, above, finds these only when they outweigh the positive ones. It can't find the opposite change, a `refund` that is now a `purchase`.
 - **Length.** At most the first 100 items are stored, and a receipt that lists more should read `incomplete`. The extraction is asked to stop at 100 and say so, so past the limit this rests on its word. The limit itself isn't under the contract.
 - **A later reading that replaces the list replaces all of it**, so `position` is an item's place in this list and not an identity to keep. The items carry no ID for that reason.
 - **Merged receipts keep their own lists.** Merging moves no items, and the items on a copy that joins an existing receipt when it arrives aren't added to it.

@@ -142,7 +142,8 @@ and null when it doesn't show them; payment_last4 is only ever the last four
 digits. get_receipt lists a receipt's line_items;
 line_items_state, in both tools, says whether that list is complete: split an
 order by its items only when it is and every line_total is there (null is
-unknown, not zero), and remember tax and shipping aren't items.
+unknown, not zero), never a statement or one whose line totals add up to less
+than zero, and remember tax and shipping aren't items.
 search_receipts and get_receipt follow the receipt read contract
 (contract_version is in each result); a refusal from either starts with a
 code (not_found, invalid_id, invalid_argument), then ': ' and a message.
@@ -339,8 +340,8 @@ class ReceiptOut(BaseModel):
             "What the receipt's stored list of items means: 'complete' (every "
             "item it lists), 'incomplete' (items or prices are, or may be, "
             "missing), 'none' (it lists no items, or was a statement when "
-            "read), or null (never read for items). get_receipt returns the "
-            "items."
+            "read), or null (no reading for items is stored). get_receipt "
+            "returns the items."
         ),
     )
     file: FileRef

@@ -90,7 +90,7 @@ def test_an_item_with_only_a_description(config_file: Path) -> None:  # noqa: F8
     ("state", "items", "line"),
     [
         (None, [], "Items:        not read"),
-        ("none", [], "Items:        none listed"),
+        ("none", [], "Items:        none found"),
         (
             "incomplete",
             [],
@@ -99,7 +99,7 @@ def test_an_item_with_only_a_description(config_file: Path) -> None:  # noqa: F8
         (
             "incomplete",
             [_BOLTS],
-            "Items:        1 (incomplete: some items or prices missing)",
+            "Items:        1 (incomplete: some items or prices may be missing)",
         ),
     ],
 )

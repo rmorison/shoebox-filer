@@ -786,11 +786,15 @@ def _item_lines(receipt: ReceiptWithItems) -> list[str]:
     items, state = receipt.line_items, receipt.line_items_state
     if not items:
         meaning = {
-            "none": "none listed",
+            "none": "none found",
             "incomplete": "none stored, but the receipt may list some",
         }.get(state or "", "not read")
         return [f"Items:        {meaning}"]
-    note = "" if state == "complete" else " (incomplete: some items or prices missing)"
+    note = (
+        ""
+        if state == "complete"
+        else " (incomplete: some items or prices may be missing)"
+    )
     lines = [f"Items:        {len(items)}{note}"]
     for item in items:
         details = [

@@ -503,9 +503,14 @@ class TestItemFormats:
         ("name", "value"),
         [
             *[
-                (name, bad)
-                for name in ("Quantity", "Unit price", "Item total")
-                for bad in ("", "1", "1.0", "1,234.000", "+1.00", "01.0000", "$1.00")
+                # Wrong in one way each: these have the format's own places.
+                (name, bad + "0" * places)
+                for name, places in (
+                    ("Quantity", 3),
+                    ("Unit price", 4),
+                    ("Item total", 2),
+                )
+                for bad in ("1,234.", "+1.", "01.", "$1.", ".", "1.0", "1.-", "1")
             ],
             ("Quantity", "-1.000"),
             ("Quantity", "1.0000"),

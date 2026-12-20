@@ -82,7 +82,7 @@ A receipt's `line_items` are the items it lists, in the order printed: `position
 | `complete` | Every item the receipt lists is stored, as far as the extraction can tell |
 | `incomplete` | The receipt has items, or printed item prices, that aren't stored or may not be. The list can be empty |
 | `none` | The receipt lists no items, or it was a statement when it was read |
-| `null` | The receipt was never read for items. [Re-extract](#reextract) it to read them |
+| `null` | No reading for items is stored, usually because the receipt was indexed before items were read. [Re-extract](#reextract) it to read them |
 
 Split an order by its items only when the state is `complete` and every item has a `line_total`: a `null` total is unknown, not zero. Even then they needn't add up to `amount` or `paid_amount`, because tax, shipping and tips aren't items. A discount on its own line is an item with a negative `line_total`. A `statement` is read as having no items.
 
@@ -473,7 +473,7 @@ Sender:       ship-confirm@amazon.com
 Email Date:   2026-01-15T10:30:00
 ```
 
-`Amount` is the effective amount. When the paid amount isn't known, it shows the total and says so (`50.00 USD (total; paid amount not known)`), and `Paid` shows `— (not known)`. `Field Conf` is left out for receipts ingested before field confidence was recorded. A `Hand-edited:` line lists the fields a person has edited (`manual_fields` in JSON); re-extraction never writes them. `Order` and `Payment` are left out when the receipt doesn't show them; `Payment` shows whichever of the method, the last four digits and the payer are known. `Items` gives the number of stored [line items](#line-items), then each one with the figures it has. It says `(incomplete: some items or prices missing)` after the number when the list isn't complete, and without any stored items it reads `none listed`, `not read`, or `none stored, but the receipt may list some`. `Kind` shows a refund, credit or statement with what it counts in a total (`refund (counts -12.00)`); a linked refund adds `Refund of:` and its purchase's ID, and a purchase with linked refunds adds `Net paid:`.
+`Amount` is the effective amount. When the paid amount isn't known, it shows the total and says so (`50.00 USD (total; paid amount not known)`), and `Paid` shows `— (not known)`. `Field Conf` is left out for receipts ingested before field confidence was recorded. A `Hand-edited:` line lists the fields a person has edited (`manual_fields` in JSON); re-extraction never writes them. `Order` and `Payment` are left out when the receipt doesn't show them; `Payment` shows whichever of the method, the last four digits and the payer are known. `Items` gives the number of stored [line items](#line-items), then each one with the figures it has. It says `(incomplete: some items or prices may be missing)` after the number when the list isn't complete, and without any stored items it reads `none found`, `not read`, or `none stored, but the receipt may list some`. `Kind` shows a refund, credit or statement with what it counts in a total (`refund (counts -12.00)`); a linked refund adds `Refund of:` and its purchase's ID, and a purchase with linked refunds adds `Net paid:`.
 
 The `PDF` path is relative to the store root, `store.path` in the config. `Rendition` is the same file's evidence-store reference: `local:` followed by that path.
 

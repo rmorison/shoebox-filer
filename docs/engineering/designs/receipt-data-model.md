@@ -481,7 +481,7 @@ A receipt's items are one value: they are written, kept, compared and replaced a
 
 | State | Meaning | Rows |
 |---|---|---|
-| null | Not read for items (or the schema was rolled back since) | 0 |
+| null | No reading for items is stored: never read, only by a run that wasn't applied, or the schema was rolled back since | 0 |
 | `none` | Read, and the receipt lists no items (or was a statement when it was read) | 0 |
 | `complete` | Every item the receipt lists is stored | 1 or more |
 | `incomplete` | The receipt has items, or printed item prices, that aren't stored or may not be | 0 or more |
