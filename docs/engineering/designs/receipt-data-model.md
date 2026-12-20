@@ -202,7 +202,7 @@ Both system prompts (email and document) change in the same way:
 
 - `amount` is described as the order, invoice or statement total, and `paid_amount` by the rules in [Meaning of each amount](#meaning-of-each-amount). Today's "for multi-item orders, use the total amount" line goes.
 - Each field gets a confidence from 0 to 1, with an instruction to go below 0.5 when a figure is inferred rather than printed.
-- Later tickets add order number, payment, kind and line items. The prompt asks for at most 100 line items. The output model doesn't enforce the cap, so that a longer list never fails validation and loses the whole receipt: cleaning keeps the first 100 and the list is marked incomplete (see [Line items](#5-line-items)).
+- Later tickets add order number, payment, kind and line items. At most 100 line items are kept, and the prompt asks for up to 110. So a receipt with exactly 100 isn't at the edge of the instruction, and the cut at 100 is made by code rather than by the model. The output model doesn't enforce the cap, so that a longer list never fails validation and loses the whole receipt: cleaning keeps the first 100 and the list is marked incomplete (see [Line items](#5-line-items)).
 
 The extraction module gets a constant, `EXTRACTION_PROMPT_VERSION`, which is raised whenever the prompt or the output model changes. Each extraction run records it.
 
@@ -212,9 +212,13 @@ The model answers in structured output, and the API limits the schema: at most 1
 
 #### Output limit
 
-A receipt's reading may use at most 10,000 output tokens, thinking included (`EXTRACTION_OUTPUT_TOKENS`). 100 items take about 5,000, and at 56 tokens a second or more the limit is reached inside the 180-second request timeout.
+A receipt's reading may use at most 20,000 output tokens, thinking included (`EXTRACTION_OUTPUT_TOKENS`). Measured on made-up receipts, 100 items took about 10,000 with names of 32 characters on average (9,597 to 10,329 over three readings) and 15,484 with names of 174. That is about 0.39 tokens for each further character of a name.
 
-A receipt that reaches it is read once more by a paired agent with the same model and settings, whose prompt and output model don't mention items. The receipt keeps its vendor, amounts and date, its items are `incomplete`, and the tokens of both calls are counted. If the second reading is cut off too, the item fails as a content failure. An item makes two model requests at most, as before: a cut-off after an output retry isn't read again, and the second reading gets no retry of its own, so the item timeout's arithmetic still holds.
+So 100 items fit when their names average up to about 290 characters (280 to 300, depending on which of the three readings is compared). A receipt that lists 110 items or more has room for about 235, because the model writes 110. A name is cut to 300 characters only after the model has written it, so a longer one counts in full. 100 items whose names all have 300 characters would take about 20,400 tokens, just past the limit: such a receipt is read again without its items, as described below. It is stored, but none of its items are. The figures in this paragraph are estimates from those readings.
+
+At 112 tokens a second or more the limit is reached inside the 180-second request timeout; the measured speed was 280 or more. A receipt that needs more tokens than a slow model can write in that time fails with a timeout. That counts as a transient failure, so it is tried again, and paid for again, as the CLI reference's Retries section describes.
+
+A receipt that reaches the limit is read once more by a paired agent with the same model and settings, whose prompt and output model don't mention items. The receipt keeps its vendor, amounts and date, its items are `incomplete`, and the tokens of both calls are counted. If the second reading is cut off too, the item fails as a content failure. An item makes two model requests at most, as before: a cut-off after an output retry isn't read again, and the second reading gets no retry of its own, so the item timeout's arithmetic still holds.
 
 #### Confidence
 
@@ -224,17 +228,17 @@ These values are the model's own estimate, not a measured probability. They are 
 
 #### Cost per receipt
 
-The configured model is Claude Haiku 5.5 at medium effort, at list prices (December 2026) of $0.10 per million input tokens and $0.50 per million output tokens for prompts up to 100,000 tokens, and five times as much for longer ones. Thinking is billed as output. Line items add, by estimate at four characters a token:
+The configured model is Claude Haiku 5.5 at medium effort, at list prices (December 2026) of $0.10 per million input tokens and $0.50 per million output tokens for prompts up to 100,000 tokens, and five times as much for longer ones. Thinking is billed as output. Line items add the following. The output figures were measured on made-up receipts with names of about 32 characters, thinking included, and longer names cost more (see [Output limit](#output-limit)); the input figure is an estimate at four characters a token:
 
 | | Extra tokens | Extra cost |
 |---|---|---|
 | Every receipt: the longer prompt and schema | about 500 in | $0.00005 |
-| Each item | 35 to 50 out | about $0.00002 |
-| A receipt with 5 items | 500 in, 250 out | about $0.0002 |
-| A receipt with 100 items | 500 in, 5,000 out | about $0.0026 |
-| The limit reached and the receipt read again | 10,000 out, plus a normal reading | about $0.005, plus a normal reading |
+| Each further item on a long receipt | about 96 out | about $0.00005 |
+| A receipt with 6 items | 500 in, 720 out | about $0.0004 |
+| A receipt with 100 items | 500 in, 9,700 out | about $0.005 |
+| The limit reached and the receipt read again | 20,000 out, plus a normal reading | about $0.01, plus a normal reading |
 
-So 1,000 receipts of 5 items each add about $0.18. How much more the model thinks when it lists items isn't in these figures. `scripts/measure_line_items.py` measures it: it reads six made-up receipts with the real model and prints the tokens, the speed, and whether each list came back as expected. Run it again after a change of model, prompt or limit. A scanned document sent to vision costs more on input (on the order of 1,500 to 3,000 tokens a page) whatever the fields.
+So 1,000 receipts of 6 items each add about $0.41. `scripts/measure_line_items.py` measures this: it reads made-up receipts with the real model and prints the tokens, how many of them were thinking, the speed, and how each list compares with the expected one. Run it again after a change of model, prompt or limit. A scanned document sent to vision costs more on input (on the order of 1,500 to 3,000 tokens a page) whatever the fields.
 
 Ticket 1 reports the measured averages before and after, from the `ingest_log` token columns that already exist:
 
@@ -482,7 +486,7 @@ A receipt's items are one value: they are written, kept, compared and replaced a
 | `complete` | Every item the receipt lists is stored | 1 or more |
 | `incomplete` | The receipt has items, or printed item prices, that aren't stored | 0 or more |
 
-`complete` is the model's word (`line_items_complete`) plus the checks below, not proof. The model gives a flag and not a printed count, because a printed "Items: 12" usually counts units and not lines. A receipt is `incomplete` when the model says so, when cleaning dropped an item or a printed price, when it lists more than 100 items, and when it was read without items at the output limit. An attachment whose content isn't sent to the model is marked "(content not included)" in the prompt, so that the model doesn't call a list complete when some of it may be in a file it never saw.
+`complete` is the model's word (`line_items_complete`) plus the checks below, not proof. The model gives a flag and not a printed count, because a printed "Items: 12" usually counts units and not lines. A receipt is `incomplete` when the model says so, when cleaning dropped an item or a printed price, when the model returns more than 100 items, and when it was read without items at the output limit. An attachment whose content isn't sent to the model is marked "(content not included)" in the prompt, so that the model doesn't call a list complete when some of it may be in a file it never saw.
 
 **What is an item.** Goods and services, in the document's order (`position`). A discount on its own line is an item with a negative `line_total`. Tax, shipping, tips, order-wide fees, totals and payments aren't items, so items needn't add up to `amount` or `paid_amount`. Quantities, unit prices and totals are stored as printed, with no check that they multiply out, since rounding and bundles make such a check fail on real receipts. `unit_price` has four decimals for fuel and parts prices.
 
@@ -823,7 +827,7 @@ The devtest database holds no real receipts, so this check runs in production af
 | A re-extraction run overwrites good values with worse ones | Lost data | Fill-only by default, `--overwrite` prints every change, manual fields are never written, every run's output is kept in `extractions` |
 | Re-extraction cost grows with the back catalogue and with each prompt change | Spend | `--dry-run` estimates first, the prompt version and model skip what is current, the suggested two runs |
 | The source item is gone (message deleted, file moved) | Re-extraction falls back to the rendition, which can be less complete | The rendition path; originals from the evidence store remove this risk for new receipts |
-| Long orders produce long output | Truncated output or failed validation | The 100-item cap, an output token limit large enough for it, and a second reading without items when it is reached |
+| Long orders produce long output | Truncated output or failed validation | The 100-item cap, an output token limit with room for 100 items whose names average up to about 290 characters, and a second reading without items when it is reached |
 | Tags drift or multiply | Tags stop mapping to tracking codes | Controlled vocabulary; only a person can define a tag |
 | An agent applies wrong tags or links | Bad coding of receipts | Every change is in the history with its actor and can be undone; the annotate role limits what an agent can change |
 | An email falsely claims to be a refund for a known order | A purchase's net paid is too low | Every automatic link is an event, `refund list` shows links, `refund unlink` undoes one |

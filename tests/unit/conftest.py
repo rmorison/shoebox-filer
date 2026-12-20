@@ -51,6 +51,8 @@ class StubAnthropic:
     # One (tool_input, stop_reason) per request, for a run that makes
     # several; when they run out, the last one stays.
     turns: list[tuple[dict[str, Any], str | None]] = field(default_factory=list)
+    # How many of STUB_OUTPUT_TOKENS were thinking; None leaves it unsaid.
+    thinking_tokens: int | None = None
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -133,6 +135,9 @@ def _reply(stub: StubAnthropic, request: dict[str, Any]) -> tuple[str, bytes]:
     """Answer a Messages API request, streaming when it asks for a stream."""
     blocks = _blocks(stub, request)
     stop = _stop(stub, request)
+    used: dict[str, Any] = {"output_tokens": STUB_OUTPUT_TOKENS}
+    if stub.thinking_tokens is not None:
+        used["output_tokens_details"] = {"thinking_tokens": stub.thinking_tokens}
     message: dict[str, Any] = {
         "id": "msg_stub",
         "type": "message",
@@ -142,7 +147,7 @@ def _reply(stub: StubAnthropic, request: dict[str, Any]) -> tuple[str, bytes]:
         "stop_sequence": None,
         "usage": {
             "input_tokens": STUB_INPUT_TOKENS,
-            "output_tokens": STUB_OUTPUT_TOKENS,
+            **used,
         },
         **stop,
     }
@@ -164,7 +169,7 @@ def _reply(stub: StubAnthropic, request: dict[str, Any]) -> tuple[str, bytes]:
             {
                 "type": "message_delta",
                 "delta": {**stop, "stop_sequence": None},
-                "usage": {"output_tokens": STUB_OUTPUT_TOKENS},
+                "usage": used,
             },
         ),
         _sse("message_stop", {"type": "message_stop"}),

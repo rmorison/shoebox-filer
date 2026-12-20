@@ -321,7 +321,7 @@ def test_items_come_back_through_the_locked_stack(stub: StubAnthropic) -> None:
     items = result.metadata.item_set()
     assert items.state == "complete"
     assert [str(i.line_total) for i in items.items] == ["24.98", "-2.50"]
-    assert stub.requests[0]["max_tokens"] == 10_000
+    assert stub.requests[0]["max_tokens"] == 20_000
     assert _asks_for_items(stub.requests[0])
 
 
