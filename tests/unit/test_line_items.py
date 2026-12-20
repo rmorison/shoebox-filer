@@ -7,6 +7,7 @@ tests/integration/test_line_items.py.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -23,6 +24,7 @@ from receipt_index.extraction import (
     _without_items,
 )
 from receipt_index.models import (
+    MAX_LINE_ITEMS,
     Attachment,
     ItemSet,
     LineItem,
@@ -611,7 +613,7 @@ class TestPrompts:
         flat = " ".join(prompt.split())
         for rule in (
             "- line_items: The goods or services the receipt lists one by one",
-            "the first 100 at most",
+            "the first 110 at most",
             "an item with a negative line_total",
             "positive amounts, as amount is, even when they are printed as negative",
             "Never work out a price",
@@ -622,6 +624,19 @@ class TestPrompts:
             assert flat.count(rule) == 1, rule
         # Each field starts its own line.
         assert "\n- line_items_complete: " in prompt
+
+    @pytest.mark.parametrize("prompt", [_SYSTEM_PROMPT, DOCUMENT_SYSTEM_PROMPT])
+    def test_the_number_kept_is_not_in_the_prompt(self, prompt: str) -> None:
+        # The model is asked for more, so a receipt with exactly that many
+        # isn't at the edge of the instruction, and the cut is made in code.
+        rules = prompt.split("\n- line_items: ")[1]
+        items, rest = rules.split("\n- line_items_complete: ")
+        flag = rest.split("\n- ")[0]
+        assert str(MAX_LINE_ITEMS) not in items
+        asked = re.search(r"the first ([0-9]+) at most", " ".join(items.split()))
+        assert asked is not None
+        assert int(asked[1]) > MAX_LINE_ITEMS
+        assert not re.search("[0-9]", flag)
 
     @pytest.mark.parametrize("prompt", [_SYSTEM_PROMPT, DOCUMENT_SYSTEM_PROMPT])
     def test_the_second_reading_asks_for_none(self, prompt: str) -> None:

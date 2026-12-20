@@ -35,6 +35,8 @@ from receipt_index.models import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    from pydantic_ai.messages import ModelMessage
+
 logger = logging.getLogger(__name__)
 
 _P = ParamSpec("_P")
@@ -47,13 +49,15 @@ _R = TypeVar("_R")
 # scanned PDF attachment (no text layer) to the model as a document. 5 added
 # order_number and payment, with their field confidences. 6 added kind, and
 # asks a refund or credit for the original order number it refers to. 7 added
-# line_items, line_items_complete and the mark on an attachment left out.
-EXTRACTION_PROMPT_VERSION = 7
+# line_items, line_items_complete and the mark on an attachment left out. 8
+# asks for more items than are kept.
+EXTRACTION_PROMPT_VERSION = 8
 
 # The most output tokens for one reading, thinking included. 100 line items
-# take about 5,000. At 56 tokens a second or more it ends inside the request
-# timeout (llm.LLM_REQUEST_TIMEOUT_SECONDS).
-EXTRACTION_OUTPUT_TOKENS: Final = 10_000
+# with short names took about 9,800 when measured, and long names may take
+# nearly twice that. At 112 tokens a second or more the limit is reached
+# inside the request timeout (llm.LLM_REQUEST_TIMEOUT_SECONDS).
+EXTRACTION_OUTPUT_TOKENS: Final = 20_000
 
 # The amount, paid-amount and field-confidence rules, shared by both prompts
 # so that they can't drift apart. See the receipt data-model design, §1 and §2.
@@ -145,10 +149,12 @@ paid_amount are never negative, whatever the kind.
 
 # The receipt's own items, shared by both prompts. See the receipt data-model
 # design, §5. Gift card codes and licence keys can't be recognised by code, so
-# leaving them out rests on this alone.
+# leaving them out rests on this alone. More items are asked for than are kept
+# (MAX_LINE_ITEMS), so a receipt with exactly that many isn't at the edge of
+# the instruction, and cutting a longer list doesn't rest on the model's word.
 _LINE_ITEM_RULES = """\
 - line_items: The goods or services the receipt lists one by one, in the \
-document's order, the first 100 at most. Each has a description as printed \
+document's order, the first 110 at most. Each has a description as printed \
 (without its prices) and, where printed, a quantity, unit_price, line_total \
 and sku (the SKU, item, product or part number). Rules:
   - Tax, shipping, delivery, tips, order-wide fees, subtotals, totals and \
@@ -164,11 +170,11 @@ price or a quantity.
   - Leave out gift card codes, licence keys, activation codes, and card or \
 account numbers, even when printed on an item's line.
 - line_items_complete: true when line_items holds every item the receipt \
-lists, or the receipt lists none. false when an item was left out (past the \
-first 100, cut off, unreadable), when the receipt says there are items but \
-doesn't list them, or when an attachment that may hold items is marked \
-"(content not included)". Leaving out tax, shipping, a payment or a code \
-doesn't make it false.
+lists, or the receipt lists none. false when the receipt lists an item that \
+isn't in line_items (left out, cut off, unreadable), when the receipt says \
+there are items but doesn't list them, or when an attachment that may hold \
+items is marked "(content not included)". Leaving out tax, shipping, a \
+payment or a code doesn't make it false.
 """
 
 # A receipt that is only a link to a hosted receipt. Shared by both prompts.
@@ -290,6 +296,9 @@ class ReceiptRun:
 
     output: ReceiptMetadata
     usage: RunUsage
+    # The run that asked for items, when it wasn't cut off: receipt text and
+    # the model's raw answer. For the measurement script; never log it.
+    messages: Sequence[ModelMessage] = field(default=(), repr=False)
 
 
 class ReceiptAgent:
@@ -317,7 +326,7 @@ class ReceiptAgent:
         with capture_run_messages() as messages:
             try:
                 result = self._full.run_sync(message)
-                return ReceiptRun(result.output, result.usage)
+                return ReceiptRun(result.output, result.usage, result.all_messages())
             except OutputCeilingReachedError as exc:
                 if was_retried(messages):
                     raise

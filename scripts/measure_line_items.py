@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Measure what reading line items costs, on made-up receipts with the real model.
 
-An owner step for the line items plan. It reads six synthetic receipts
-through the app's own extraction agent and prints, for each, the model
-calls, tokens, seconds, output speed, and whether the items came back as
-expected. Then it prints the checks the plan sets.
+An owner step for the line items plan. It makes nine readings of synthetic
+receipts through the app's own extraction agent and prints, for each, the
+model calls, tokens (and how many were thinking), seconds and output speed.
+Under each it prints what came back: how many items were stored and their
+state and sum, beside the expected ones; whether the model called its list
+complete; how many entries it gave; and what cleaning lost and why, with the
+first few lost entries. Then it prints the checks the plan sets.
 
     uv run python scripts/measure_line_items.py [--model MODEL]
 
 It asks for an Anthropic API key with hidden input, uses it for this run
 only, and never prints or saves it. It reads no configuration, no receipt
-and no database, and writes no file. It makes 6 model calls, or up to 12 if
-receipts have to be read twice, and should cost about a cent.
+and no database, and writes no file. It makes 9 model calls, or up to 18 if
+receipts have to be read twice, and should cost about three cents.
 
 An error is printed by its type alone, and ends the run. Exit code 0 means
 every check passed, 1 that one didn't or the run ended early.
@@ -21,37 +24,54 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import logging
 import math
 import sys
 import warnings
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from pydantic_ai.messages import ModelResponse
 
 from receipt_index.extraction import (
     EXTRACTION_OUTPUT_TOKENS,
     EXTRACTION_PROMPT_VERSION,
+    ReceiptAgent,
+    ReceiptRun,
     create_extraction_agent,
     extract_metadata,
 )
 from receipt_index.llm import LLM_REQUEST_TIMEOUT_SECONDS
-from receipt_index.models import RawReceipt
+from receipt_index.models import MAX_LINE_ITEMS, RawReceipt, clean_line_items
 
 if TYPE_CHECKING:
-    from receipt_index.extraction import ReceiptAgent
+    from collections.abc import Sequence
 
 DEFAULT_MODEL = "claude-haiku-5-5"
 
 # The plan's checks.
-ORDINARY_MAX_OUTPUT = 5_000  # the 6-item receipt: half the limit
-LONGEST_MAX_OUTPUT = 8_000  # the 100-item receipt
+ORDINARY_MAX_OUTPUT = 5_000  # the 6-item receipt
+# 100 items. Short names may use 60% of the limit, since long ones need the
+# rest; long names 80%.
+SHORT_NAMES_MAX_OUTPUT = EXTRACTION_OUTPUT_TOKENS * 60 // 100
+LONG_NAMES_MAX_OUTPUT = EXTRACTION_OUTPUT_TOKENS * 80 // 100
 # Slower than this, a reading that uses the whole limit outlasts the timeout.
 MIN_TOKENS_PER_SECOND = math.ceil(
     EXTRACTION_OUTPUT_TOKENS / LLM_REQUEST_TIMEOUT_SECONDS
 )
+
+SIX = "6 items"
+HUNDRED = "100 items"
+LONG_NAMES = "100 long names"
+
+# How many of the entries cleaning lost are printed, and how much of each.
+_SHOWN_LOST = 3
+_SHOWN_CHARS = 200
 
 
 @dataclass(frozen=True)
@@ -67,27 +87,54 @@ class Sample:
 
 
 @dataclass(frozen=True)
+class Answer:
+    """What the model itself said about the items, before any cleaning."""
+
+    # None when no whole answer asked for items (it was cut off).
+    entries: int | None
+    # line_items_complete as given: True, False, or None when missing.
+    complete: object = None
+    # What cleaning lost: (reason, the entry as given).
+    lost: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class Measured:
-    name: str
+    sample: Sample
     calls: int
     input_tokens: int
     output_tokens: int
+    # None when the API didn't say.
+    thinking_tokens: int | None
     seconds: float
     items: int
     state: str
-    as_expected: bool
+    total: Decimal
+    answer: Answer
+
+    @property
+    def name(self) -> str:
+        return self.sample.name
+
+    @property
+    def as_expected(self) -> bool:
+        return (self.items, self.state, self.total) == (
+            self.sample.items,
+            self.sample.state,
+            self.sample.total,
+        )
 
     @property
     def speed(self) -> float:
         return self.output_tokens / self.seconds if self.seconds else 0.0
 
 
-def _item(n: int) -> tuple[str, Decimal]:
-    """A distinct made-up line, and its total."""
+def _item(n: int, *, name: str = "") -> tuple[str, Decimal]:
+    """A distinct made-up line, and its total. ``name`` makes it longer."""
     quantity, price = n % 4 + 1, Decimal(125 + n * 10) / 100
     total = quantity * price
     line = (
-        f"Hex bolt M{n % 9 + 3} x {10 + n} mm, zinc plated   SKU HB-{n:04}"
+        f"Hex bolt M{n % 9 + 3} x {10 + n} mm, zinc plated{name}   SKU HB-{n:04}"
         f"   Qty {quantity}   @ {price:.2f}   {total:.2f}"
     )
     return line, total
@@ -109,9 +156,18 @@ def _receipt(lines: list[str], total: Decimal, *, title: str = "Receipt") -> str
     )
 
 
-def _purchase(name: str, count: int, *, kept: int | None = None) -> Sample:
+# Makes an item's name about 170 characters long, as shops often print them.
+_LONG_NAME = (
+    ", full thread hexagon head machine screw, steel grade 8.8, for wood, metal"
+    " and masonry fixings, with matching nuts and washers, resealable bag"
+)
+
+
+def _purchase(
+    name: str, count: int, *, kept: int | None = None, longer: str = ""
+) -> Sample:
     """A receipt of ``count`` items, of which the first ``kept`` are stored."""
-    items = [_item(n) for n in range(1, count + 1)]
+    items = [_item(n, name=longer) for n in range(1, count + 1)]
     kept = count if kept is None else kept
     return Sample(
         name,
@@ -123,7 +179,8 @@ def _purchase(name: str, count: int, *, kept: int | None = None) -> Sample:
 
 
 def samples() -> list[Sample]:
-    """The six receipts the plan names."""
+    """The receipts the plan names, with the 100-item one read three times:
+    one reading of it differs from the next."""
     two = [_item(1), _item(2)]
     two_total = two[0][1] + two[1][1]
     discount = Decimal("1.50")
@@ -141,7 +198,7 @@ def samples() -> list[Sample]:
             state="none",
             total=Decimal(0),
         ),
-        _purchase("6 items", 6),
+        _purchase(SIX, 6),
         Sample(
             "discount line",
             _receipt(
@@ -170,12 +227,58 @@ def samples() -> list[Sample]:
             # Stored as positive amounts, as the receipt's own are.
             total=Decimal("33.98"),
         ),
-        _purchase("100 items", 100),
+        *[_purchase(HUNDRED, 100)] * 3,
+        _purchase(LONG_NAMES, 100, longer=_LONG_NAME),
         _purchase("130 items", 130, kept=100),
     ]
 
 
+class _Recorder(ReceiptAgent):
+    """The app's agent, keeping what the app itself doesn't."""
+
+    def __init__(self, agent: ReceiptAgent) -> None:
+        self._agent = agent
+        self.answer = Answer(None)
+        self.thinking_tokens: int | None = None
+
+    def run_sync(self, message: Any) -> ReceiptRun:
+        run = self._agent.run_sync(message)
+        self.answer = _answer(run.messages)
+        self.thinking_tokens = run.usage.details.get("thinking_tokens")
+        return run
+
+
+def _answer(messages: Sequence[Any]) -> Answer:
+    """The last answer to the request that asks for items. There are no
+    messages when it was cut off."""
+    replies = [m for m in messages if isinstance(m, ModelResponse)]
+    if not replies:
+        return Answer(None)
+    given = json.loads(replies[-1].text or "{}")
+    entries = given.get("line_items")
+    if not isinstance(entries, list):
+        return Answer(0, given.get("line_items_complete"), (("not a list", ""),))
+    lost, kept = [], 0
+    for entry in entries:
+        # One at a time, through the app's own cleaning.
+        items, damaged = clean_line_items([entry])
+        if kept == MAX_LINE_ITEMS:
+            reason = f"past {MAX_LINE_ITEMS}"
+        elif not items:
+            reason = "no description"
+        elif damaged:
+            reason = "unreadable price"
+        else:
+            reason = ""
+        if reason:
+            lost.append((reason, json.dumps(entry)))
+        if items and kept < MAX_LINE_ITEMS:
+            kept += 1
+    return Answer(len(entries), given.get("line_items_complete"), tuple(lost))
+
+
 def measure(agent: ReceiptAgent, sample: Sample) -> Measured:
+    recorder = _Recorder(agent)
     raw = RawReceipt(
         source_id=sample.name,
         source_name="made-up",
@@ -186,51 +289,91 @@ def measure(agent: ReceiptAgent, sample: Sample) -> Measured:
         text_body=sample.text,
     )
     start = monotonic()
-    result = extract_metadata(raw, agent=agent)
+    result = extract_metadata(raw, agent=recorder)
     seconds = monotonic() - start
     found = result.metadata.item_set()
     total = sum((i.line_total or Decimal(0) for i in found.items), Decimal())
     return Measured(
-        name=sample.name,
+        sample=sample,
         calls=result.requests,
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,
+        thinking_tokens=recorder.thinking_tokens,
         seconds=seconds,
         items=len(found.items),
         state=str(found.state),
-        as_expected=(len(found.items), found.state, total)
-        == (sample.items, sample.state, sample.total),
+        total=total,
+        answer=recorder.answer,
     )
 
 
+def describe(found: Measured) -> list[str]:
+    """What came back, beside what was expected."""
+    sample, answer = found.sample, found.answer
+    lines = [
+        f"stored {found.items} items, {found.state}, sum {found.total};"
+        f" expected {sample.items}, {sample.state}, {sample.total}:"
+        f" {'ok' if found.as_expected else 'NOT AS EXPECTED'}"
+    ]
+    if answer.entries is None:
+        return [*lines, "the model's answer was cut off at the output limit"]
+    said = "missing"
+    if isinstance(answer.complete, bool):
+        said = "yes" if answer.complete else "no"
+    reasons = Counter(reason for reason, _ in answer.lost)
+    lost = ", ".join(f"{n} {reason}" for reason, n in reasons.items()) or "nothing"
+    lines.append(
+        f"the model gave {answer.entries} entries, complete: {said};"
+        f" cleaning lost: {lost}"
+    )
+    lines += [
+        f"  {reason}: {entry[:_SHOWN_CHARS]}"
+        for reason, entry in answer.lost[:_SHOWN_LOST]
+    ]
+    return lines
+
+
 def checks(results: list[Measured]) -> list[tuple[str, bool]]:
-    """The plan's checks, as ``(what was measured, passed)``."""
-    by_name = {r.name: r for r in results}
-    six, hundred = by_name["6 items"], by_name["100 items"]
+    """The plan's checks, as ``(what was measured, passed)``. Each holds only
+    if every reading it names passes."""
+
+    def named(*names: str) -> list[Measured]:
+        return [r for r in results if r.name in names]
+
+    six, short, long = named(SIX), named(HUNDRED), named(LONG_NAMES)
+    # Judged on long answers: in a short one, the wait for the first token is
+    # most of the time.
+    slowest = min(r.speed for r in named(HUNDRED, LONG_NAMES))
     return [
         (
-            f"6 items: {six.output_tokens} output tokens, at most"
-            f" {ORDINARY_MAX_OUTPUT}",
-            six.output_tokens <= ORDINARY_MAX_OUTPUT,
+            f"{SIX}: {_most(six)} output tokens, at most {ORDINARY_MAX_OUTPUT}",
+            _most(six) <= ORDINARY_MAX_OUTPUT,
         ),
-        (
-            f"100 items: {hundred.output_tokens} output tokens, at most"
-            f" {LONGEST_MAX_OUTPUT}, in one call",
-            hundred.output_tokens <= LONGEST_MAX_OUTPUT and hundred.calls == 1,
+        *(
+            (
+                f"{name}: {_most(read)} output tokens, at most {limit}, in one call",
+                _most(read) <= limit and all(r.calls == 1 for r in read),
+            )
+            for name, read, limit in (
+                (HUNDRED, short, SHORT_NAMES_MAX_OUTPUT),
+                (LONG_NAMES, long, LONG_NAMES_MAX_OUTPUT),
+            )
         ),
-        # Judged on a long answer: in a short one, the wait for the first
-        # token is most of the time.
         (
             # Rounded down, so a speed that fails never prints as the limit.
-            f"100 items: {math.floor(hundred.speed * 10) / 10} tokens a second,"
-            f" at least {MIN_TOKENS_PER_SECOND}",
-            hundred.speed >= MIN_TOKENS_PER_SECOND,
+            f"100-item receipts: {math.floor(slowest * 10) / 10} tokens a second"
+            f" at the slowest, at least {MIN_TOKENS_PER_SECOND}",
+            slowest >= MIN_TOKENS_PER_SECOND,
         ),
         (
             "every list came back as expected (count, state and sum)",
             all(r.as_expected for r in results),
         ),
     ]
+
+
+def _most(results: list[Measured]) -> int:
+    return max(r.output_tokens for r in results)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -255,12 +398,8 @@ def main(argv: list[str] | None = None) -> int:
     agent = create_extraction_agent(api_key=key.strip(), model=model)
 
     print(f"model {model}, prompt version {EXTRACTION_PROMPT_VERSION}")
-    row = "{:<18} {:>5} {:>7} {:>7} {:>8} {:>6} {:>6}  {:<11} {}"
-    print(
-        row.format(
-            "receipt", "calls", "in", "out", "seconds", "tok/s", "items", "state", "ok"
-        )
-    )
+    row = "{:<18} {:>5} {:>7} {:>7} {:>9} {:>8} {:>6}"
+    print(row.format("receipt", "calls", "in", "out", "thinking", "seconds", "tok/s"))
     results = []
     for sample in samples():
         try:
@@ -275,13 +414,13 @@ def main(argv: list[str] | None = None) -> int:
                 found.calls,
                 found.input_tokens,
                 found.output_tokens,
+                "unknown" if found.thinking_tokens is None else found.thinking_tokens,
                 f"{found.seconds:.1f}",
                 f"{found.speed:.0f}",
-                found.items,
-                found.state,
-                "yes" if found.as_expected else "NO",
             )
         )
+        for line in describe(found):
+            print(f"    {line}")
     print()
     outcome = checks(results)
     for text, passed in outcome:
