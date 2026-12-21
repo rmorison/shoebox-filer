@@ -6,6 +6,7 @@ subscription, utility, insurance, coworking and store receipts.
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -23,6 +24,7 @@ from receipt_index.extraction import (
 from receipt_index.models import Attachment, RawReceipt, ReceiptMetadata
 from receipt_index.read_checks import (
     INFERRED_VENDOR_CONFIDENCE,
+    LABEL_VENDORS,
     check_reading,
     is_label_vendor,
     last4_is_tied,
@@ -310,6 +312,13 @@ class TestLast4OnAReading:
 )
 def test_labels(vendor: str) -> None:
     assert is_label_vendor(vendor)
+
+
+def test_labels_are_plain_ascii() -> None:
+    # The needs-review SQL normalizes with lower() and [^[:alnum:]]+, which
+    # agree with _normal() (casefold, \W) only for ASCII letters and digits.
+    for label in LABEL_VENDORS:
+        assert re.fullmatch(r"[a-z0-9 ]*", label), label
 
 
 @pytest.mark.parametrize(
