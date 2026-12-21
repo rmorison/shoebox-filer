@@ -72,10 +72,11 @@ _STRONG_CUES = re.compile(
     r"|checking|chequing|savings)(?![a-z])",
     re.IGNORECASE,
 )
-# A payment phrase that ends in "account" with no card or bank word before it.
-_BARE_ACCOUNT = re.compile(
-    r"(?<!checking)(?<!savings)(?<!chequing)(?<!bank)(?<!card)\s+account$",
-    re.IGNORECASE,
+# A payment phrase that ends in "account", and one with a card or bank word
+# before "account" (which isn't bare).
+_BARE_ACCOUNT = re.compile(r"\baccount$", re.IGNORECASE)
+_BANK_ACCOUNT = re.compile(
+    r"(?:checking|savings|chequing|bank|card)\s+account$", re.IGNORECASE
 )
 # Words that tie a number to a card only when nothing names it the vendor's.
 _WEAK_CUES = re.compile(r"\b(?:ending|ends\s+in|bank|lastfour)\b", re.IGNORECASE)
@@ -161,9 +162,12 @@ def last4_is_tied(last4: str, text: str) -> bool:
         if (
             strong >= 0
             and _BARE_ACCOUNT.search(lead[:strong])
-            and not (masked or _WEAK_CUES.search(lead[strong:]))
+            and not _BANK_ACCOUNT.search(lead[:strong])
         ):
-            strong = -1
+            if masked or _WEAK_CUES.search(lead[strong:]):
+                return True
+            # Nor does a weak cue before the phrase ("Bank transfer: ...").
+            continue
         vendor = _last(
             _VENDOR_NUMBER, _STRONG_CUES.sub(lambda m: " " * len(m.group(0)), lead)
         )
@@ -315,7 +319,23 @@ _VIA = re.compile(r"(?<!\S)\(?\bvia\s+(?=([^\W_]+))", re.IGNORECASE)
 # Words a processor's own sender name may add to its name ("Square Inc.",
 # "Shopify Email").
 _COMPANY_WORDS = frozenset(
-    {"co", "corp", "email", "events", "inc", "llc", "ltd", "mail", "payments", "tab"}
+    {
+        "co",
+        "com",
+        "corp",
+        "email",
+        "europe",
+        "events",
+        "inc",
+        "limited",
+        "llc",
+        "ltd",
+        "mail",
+        "online",
+        "payments",
+        "tab",
+        "via",
+    }
 )
 
 # The vendor confidence of a vendor taken from the sender: inferred, so
