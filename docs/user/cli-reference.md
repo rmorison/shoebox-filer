@@ -471,7 +471,7 @@ PDF:          renditions/2026/01/2026-01-15__amazon__47.99.pdf
 Rendition:    local:renditions/2026/01/2026-01-15__amazon__47.99.pdf
 Source:       imap (msg-id-12345@mail.example.com)
 Subject:      Your Amazon.com order has shipped
-Sender:       ship-confirm@amazon.com
+Sender:       orders@example.com
 Email Date:   2026-01-15T10:30:00
 ```
 
@@ -1143,7 +1143,7 @@ Register the command with your MCP client. Most clients take a JSON entry like t
   "mcpServers": {
     "receipt-index": {
       "command": "uv",
-      "args": ["run", "--directory", "/path/to/receipt-index", "receipt-index", "mcp"],
+      "args": ["run", "--directory", "/path/to/shoebox-filer", "receipt-index", "mcp"],
       "env": {
         "RECEIPT_INDEX_MCP_DATABASE_URL": "postgresql://receipt_index_dev_read:<password>@localhost:15432/receipt_index_dev"
       }
