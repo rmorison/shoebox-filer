@@ -296,14 +296,15 @@ def _to_extraction_result(
     text: str | None = None,
     sender: str | None = None,
     subject: str | None = None,
+    body: str | None = None,
 ) -> ExtractionResult:
     """Convert a ReceiptRun to an ExtractionResult, its reading checked.
 
-    ``text``, ``sender`` and ``subject`` are for ``check_reading``: the
-    text the model read when it read nothing else, and the email's sender
-    and subject.
+    ``text``, ``sender``, ``subject`` and ``body`` are for
+    ``check_reading``: the text the model read when it read nothing else,
+    the email's sender and subject, and its text when it read more.
     """
-    check_reading(result.output, text=text, sender=sender, subject=subject)
+    check_reading(result.output, text=text, sender=sender, subject=subject, body=body)
     usage = result.usage
     return ExtractionResult(
         metadata=result.output,
@@ -502,7 +503,7 @@ def _extract_from_email(
             )
         )
     result: Any = agent.run_sync(message)
-    return _to_extraction_result(result, **checks)
+    return _to_extraction_result(result, body=prompt, **checks)
 
 
 def _extract_from_document(

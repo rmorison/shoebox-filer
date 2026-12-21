@@ -60,8 +60,23 @@ _UTILITY = "Water District\nCustomer account 000123-0042\nAutopay scheduled"
         ("Mastercard 5555 4444 3333 1111", "1111", True),
         ("Debit card 1111", "1111", True),
         ("Paid from savings account ending 9876", "9876", True),
-        # A card word on another line ties nothing.
-        ("Visa\nAccount 4242", "4242", False),
+        # A label on the line before: an HTML table's cells.
+        ("Payment method\nVisa ending in\n1234", "1234", True),
+        ("Customer account\n0042", "0042", False),
+        # Masked or "ending", but named the vendor's account.
+        ("Account number: ****0042", "0042", False),
+        ("Account XXXX0042", "0042", False),
+        ("Account ending in 0042", "0042", False),
+        ("Paid from account ending 1234", "1234", True),
+        ("Paid via bank transfer, reference 98761234", "1234", False),
+        ("Credit Union member 4242", "4242", False),
+        ("Member card 5550 1234", "1234", False),
+        ("Gift card ending 7777", "7777", False),
+        # Layouts a real card is printed in.
+        ("Mastercard1234", "1234", True),
+        ("Card ending in 1234 12.50", "1234", True),
+        ("Last 4 digits: 1234", "1234", True),
+        ("••••\xa01234", "1234", True),
         # Nor does one before another number.
         ("Card on file 0001, invoice 4242", "4242", False),
         # Not in the text at all.
@@ -80,7 +95,20 @@ _UTILITY = "Water District\nCustomer account 000123-0042\nAutopay scheduled"
         "card brand before full number",
         "debit card",
         "savings ending",
-        "cue on another line",
+        "label on the line before",
+        "vendor label on the line before",
+        "masked account",
+        "masked account xs",
+        "account ending",
+        "paid from account ending",
+        "bank transfer reference",
+        "credit union member",
+        "member card",
+        "gift card ending",
+        "minified html",
+        "amount after the card",
+        "last 4 digits",
+        "no-break space after the mask",
         "cue before another number",
         "absent",
     ],
@@ -191,6 +219,9 @@ def test_names(vendor: str) -> None:
         ('"user@example.com" <user@example.com>', "Invoice", "example.com"),
         ("Hub Desk <billing@hubdesk.example>", "Fwd: Your invoice", None),
         ("Hub Desk <billing@hubdesk.example>", "FW: Your invoice", None),
+        ("Hub Desk <billing@hubdesk.example>", "Re: Fwd: Your invoice", None),
+        ("Hub Desk <billing@hubdesk.example>", "WG: Rechnung", None),
+        ("Hub Desk <service@paypal.com>", "Receipt", None),
         ("A Person <someone@gmail.com>", "Receipt", None),
         ("", "Receipt", None),
         (None, None, None),
@@ -206,6 +237,9 @@ def test_names(vendor: str) -> None:
         "address as display name",
         "forwarded",
         "forwarded FW",
+        "reply to a forward",
+        "forwarded WG",
+        "payment processor",
         "webmail",
         "empty",
         "drive item",
@@ -237,6 +271,26 @@ class TestVendorOnAReading:
             subject="Your payment",
         )
         assert metadata.vendor == "gasco.example"
+
+    @pytest.mark.parametrize(
+        "marker",
+        [
+            "---------- Forwarded message ---------",
+            "-----Original Message-----",
+            "Begin forwarded message:",
+        ],
+    )
+    def test_a_forward_marked_in_the_body_keeps_the_label(self, marker: str) -> None:
+        # The subject was edited: the body still shows the forward.
+        metadata = _metadata(vendor="Unknown", payment=None)
+        check_reading(
+            metadata,
+            text=None,
+            body=f"Subject: Invoice\n\n{marker}\nFrom: billing@gasco.example",
+            sender="A Person <someone@work.example>",
+            subject="Invoice",
+        )
+        assert metadata.vendor == "Unknown"
 
     def test_a_lower_confidence_is_kept(self) -> None:
         metadata = _metadata(vendor="Unknown", payment=None)
@@ -346,6 +400,7 @@ class TestPathsGiveTheChecks:
         kwargs = check.call_args.kwargs
         assert kwargs["text"] is None
         assert kwargs["sender"] == "Hub Desk <billing@hubdesk.example>"
+        assert "Paid with Visa ending 4242" in kwargs["body"]
 
     def test_a_drive_pdf_gives_its_text_and_no_sender(self) -> None:
         pdf = make_pdf("Hub Desk invoice\nPaid with Visa ending 4242\nTotal 120.00")
@@ -372,7 +427,12 @@ class TestPathsGiveTheChecks:
         )
         with patch("receipt_index.extraction.check_reading") as check:
             extract_metadata(raw, agent=_agent())
-        assert check.call_args.kwargs == {"text": None, "sender": None, "subject": None}
+        assert check.call_args.kwargs == {
+            "text": None,
+            "sender": None,
+            "subject": None,
+            "body": None,
+        }
 
     def test_a_rendition_gives_its_text_and_the_stored_sender(self) -> None:
         pdf = make_pdf("Hub Desk invoice\nPaid with Visa ending 4242\nTotal 120.00")

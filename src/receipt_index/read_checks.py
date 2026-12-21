@@ -27,41 +27,70 @@ if TYPE_CHECKING:
 # The card's last four
 # ---------------------------------------------------------------------------
 
-# A printed number: digit groups joined by a space, hyphen, dash or dot.
-_NUMBER = re.compile(r"(?<![0-9])[0-9]+(?:[ \-\u2010-\u2015.][0-9]+)*(?![0-9])")
-# Mask characters printed in place of a card's leading digits.
-_MASKED = re.compile(r"(?:[•●∙·*xX#]{2,}[ \-]*)+$")
-# Words that tie a number to the payer's card or bank account.
-_CARD_CUES = re.compile(
-    r"\b(?:card|visa|mastercard|master\s*card|amex|american\s+express|discover"
-    r"|debit|credit|checking|chequing|savings|bank|ending|ends\s+in)\b",
+# One group of digits: a card printed in groups ends with its last group.
+_GROUP = re.compile(r"(?<![0-9])[0-9]+(?![0-9])")
+# Separators between a printed number's groups, no-break space included.
+_SEP = r"[\s\-\u2010-\u2015]"
+# The rest of a printed number before its last group: digit groups and
+# mask groups (••••, XXXX, ****), each with a separator or none.
+_NUMBER_BEFORE = re.compile(rf"(?:(?:[0-9]+|[•●∙·*xX#]{{2,}}){_SEP}*)+$")
+_MASK = re.compile(r"[•●∙·*xX#]{2,}")
+# "last 4 digits", read as one word so its 4 isn't a number in between.
+_LAST_FOUR = re.compile(r"\blast\s*(?:4|four)(?:\s*digits)?\b", re.IGNORECASE)
+# Words that name the payer's card or bank account, or a payment from one.
+_STRONG_CUES = re.compile(
+    r"(?:card|visa|mastercard|master\s*card|amex|american\s+express|discover"
+    r"|debit|checking|chequing|savings|bank\s+account|paid\s+(?:from|with)"
+    r"|charged\s+to|debited\s+from|withdrawn\s+from)(?![a-z])",
     re.IGNORECASE,
 )
-# How far before a number its cue is looked for, on the same line.
-_CUE_REACH = 40
+# Words that tie a number to a card only when nothing names it the vendor's.
+_WEAK_CUES = re.compile(r"\b(?:ending|ends\s+in|bank|credit|lastfour)\b", re.IGNORECASE)
+# Words that name a vendor's number: an account, policy or member number.
+_VENDOR_NUMBER = re.compile(
+    r"\b(?:account|acct|policy|member|membership|customer|meter|invoice|order"
+    r"|reference|ref|confirmation|transaction|id|loan|contract|service)\b",
+    re.IGNORECASE,
+)
+# A card that pays nothing to a card network: its number is the vendor's.
+_OTHER_CARD = re.compile(
+    r"\b(?:gift|loyalty|rewards?|member|membership|library|id|insurance|health"
+    r"|club|store|access|key)\s+card\b",
+    re.IGNORECASE,
+)
+# How far before a number its cue is looked for. It may cross a line
+# break: an HTML receipt puts a label and its value in separate cells.
+_CUE_REACH = 48
 
 
 def last4_is_tied(last4: str, text: str) -> bool:
     """Whether ``text`` ties ``last4`` to a card or bank account.
 
-    True when ``last4`` ends a printed number that has mask characters
-    just before it (``••••1234``, ``XXXX-XXXX-XXXX-1234``), or a card or
-    bank word (``card``, ``Visa``, ``checking``, ``ending``) before it on
-    the same line, with no other number in between.
+    ``last4`` must end a group of digits in ``text``. The words before
+    the printed number it ends (within ``_CUE_REACH`` characters, after
+    any other number) tie it when they name a card or a payment from an
+    account (``card``, ``Visa``, ``checking``, ``paid from``), or when
+    they hold a weaker cue (``ending``, ``bank``, ``last 4 digits``) or
+    the number is masked (``••••1234``) and nothing in them names it a
+    vendor's account, policy, member or reference number.
     """
-    for match in _NUMBER.finditer(text):
-        if re.sub(r"[^0-9]", "", match.group(0))[-4:] != last4:
+    for match in _GROUP.finditer(text):
+        if len(match.group(0)) < 4 or match.group(0)[-4:] != last4:
             continue
-        before = text[: match.start()]
-        line_start = before.rfind("\n") + 1
-        lead = before[max(line_start, match.start() - _CUE_REACH) :]
-        if _MASKED.search(lead):
+        lead = text[max(0, match.start() - _CUE_REACH) : match.start()]
+        number = _NUMBER_BEFORE.search(lead)
+        masked = False
+        if number is not None:
+            masked = bool(_MASK.search(number.group(0)))
+            lead = lead[: number.start()]
+        lead = _OTHER_CARD.sub(" member ", _LAST_FOUR.sub(" lastfour ", lead))
+        # Only the words after any other number count.
+        others = list(_GROUP.finditer(lead))
+        if others:
+            lead = lead[others[-1].end() :]
+        if _STRONG_CUES.search(lead):
             return True
-        # Only the words after the last number before this one count.
-        previous = list(_NUMBER.finditer(lead))
-        if previous:
-            lead = lead[previous[-1].end() :]
-        if _CARD_CUES.search(lead):
+        if (masked or _WEAK_CUES.search(lead)) and not _VENDOR_NUMBER.search(lead):
             return True
     return False
 
@@ -162,7 +191,32 @@ _WEBMAIL = frozenset(
 # Second-level labels under a country code (example.co.uk).
 _SECOND_LEVEL = frozenset({"ac", "co", "com", "edu", "gov", "net", "org"})
 
-_FORWARD = re.compile(r"^\s*(?:fwd?|fw)\s*:", re.IGNORECASE)
+# A forward's subject prefix, after any reply prefixes, in the common
+# languages (Fwd, Fw, WG, TR, RV, Enc), and a forward's marker in its body.
+_FORWARD = re.compile(
+    r"^\s*(?:(?:re|aw|sv|antw?|r)\s*:\s*)*(?:fwd?|wg|tr|rv|enc)\s*:",
+    re.IGNORECASE,
+)
+_FORWARD_MARKER = re.compile(
+    r"forwarded message|original message|begin forwarded|^\s*from:.*\n\s*sent:",
+    re.IGNORECASE | re.MULTILINE,
+)
+# Payment processors and platforms: the sender isn't the vendor.
+_PROCESSORS = frozenset(
+    {
+        "paypal.com",
+        "squareup.com",
+        "stripe.com",
+        "venmo.com",
+        "zellepay.com",
+        "intuit.com",
+        "bill.com",
+        "invoice2go.com",
+        "freshbooks.com",
+        "xero.com",
+        "quickbooks.com",
+    }
+)
 
 # The vendor confidence of a vendor taken from the sender: inferred, so
 # below 0.5, as the prompt asks of an inferred figure.
@@ -193,17 +247,22 @@ def _domain_name(address: str) -> str | None:
         else 2
     )
     domain = ".".join(labels[-keep:])
-    return None if domain in _WEBMAIL else domain
+    return None if domain in _WEBMAIL or domain in _PROCESSORS else domain
 
 
-def sender_vendor(sender: str | None, subject: str | None) -> str | None:
+def sender_vendor(
+    sender: str | None, subject: str | None, body: str | None = None
+) -> str | None:
     """The vendor the sender names, or None when it can't be trusted.
 
     The display name, unless it is generic or a label; then the domain.
-    None for a forwarded email (the sender is whoever forwarded it), a
-    webmail sender, or no sender at all (a Drive item).
+    None for a forwarded email (a forward's subject prefix, or a forward's
+    marker in ``body``: the sender is whoever forwarded it), a webmail or
+    payment-processor sender, or no sender at all (a Drive item).
     """
     if not sender or _FORWARD.match(subject or ""):
+        return None
+    if body is not None and _FORWARD_MARKER.search(body):
         return None
     name, address = parseaddr(sender)
     domain = _domain_name(address)
@@ -231,13 +290,16 @@ def check_reading(
     text: str | None,
     sender: str | None,
     subject: str | None,
+    body: str | None = None,
 ) -> None:
     """Apply both checks to ``metadata``, in place.
 
     ``text`` is everything the model read, when it read only text; None
     when it also saw a document or an image, whose digits can't be
     checked here, so the model's ``last4`` stands. ``sender`` and
-    ``subject`` are the email's, or None for a Drive item.
+    ``subject`` are the email's, or None for a Drive item. ``body`` is the
+    email's text when the model saw more than text, read for a forward's
+    marker; ``text`` serves when it is given.
     """
     payment = metadata.payment
     if (
@@ -252,7 +314,7 @@ def check_reading(
             metadata.field_confidence.payment = None
 
     if is_label_vendor(metadata.vendor):
-        fallback = sender_vendor(sender, subject)
+        fallback = sender_vendor(sender, subject, text if text is not None else body)
         if fallback is not None:
             metadata.vendor = fallback
             metadata.field_confidence.vendor = min(
