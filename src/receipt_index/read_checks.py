@@ -57,11 +57,15 @@ _VENDOR_NUMBER = re.compile(rf"\b(?:{_VENDOR_WORDS})\b", re.IGNORECASE)
 _STRONG_CUES = re.compile(
     # Up to two words may come between a payment and "from" ("by ACH"),
     # never one that names the vendor's number ("on loan").
-    rf"\b(?:(?:(?:paid|payment|debit|debited|withdrawn|drafted)"
+    # "Charged to your account" may name the vendor's own prepaid account,
+    # so "to" ties a number only through "card", "bank" or "checking".
+    rf"\b(?:(?:paid|payment|debit|debited|withdrawn|drafted)"
     rf"(?:\s+(?!(?:{_VENDOR_WORDS})\b)[a-z]+){{0,2}}?"
-    r"\s+(?:from|with)|(?:charged|debited)\s+to)"
+    r"\s+(?:from|with)"
     r"(?:\s+(?:your|my|the))?(?:\s+(?:checking|savings|chequing|bank|card))?"
     r"(?:\s+account)?"
+    r"|(?:charged|debited)\s+to(?:\s+(?:your|my|the))?"
+    r"(?:\s+(?:checking|savings|chequing|bank|card)(?:\s+account)?)?"
     r"|(?:checking|savings|chequing|bank|card)\s+account"
     r"|card|visa|mastercard|master\s*card|amex|american\s+express|debit"
     r"|checking|chequing|savings)(?![a-z])",
@@ -278,6 +282,7 @@ _PROCESSORS = frozenset(
         "paypal",
         "quickbooks",
         "shopify",
+        "shopifyemail",
         "square",
         "squareup",
         "stripe",
@@ -289,6 +294,11 @@ _PROCESSORS = frozenset(
         "zellepay",
     }
 )
+# A "via" word in a display name; the name is cut at the last one before a
+# processor's name. No leading run of spaces, so a long run can't make the
+# match slow.
+_VIA = re.compile(r"(?<!\S)\(?\bvia\s+", re.IGNORECASE)
+_WORD = re.compile(r"[^\W_]+")
 
 # The vendor confidence of a vendor taken from the sender: inferred, so
 # below 0.5, as the prompt asks of an inferred figure.
@@ -343,11 +353,19 @@ def sender_vendor(
     if domain is None:
         return None
     processor = domain.split(".")[0] in _PROCESSORS
-    # "Acme Coffee via Square": the merchant's name is before "via", when
-    # what follows names a processor ("Bella Via Ristorante" stays whole).
-    via = re.search(r"\s*\(?\s*\bvia\s+(.*)$", name, re.IGNORECASE)
-    if via is not None and set(_normal(via.group(1)).split()) & _PROCESSORS:
-        name = name[: via.start()]
+    # "Acme Coffee via Square": the merchant's name is before the last "via"
+    # that a processor's name follows ("Bella Via Ristorante" stays whole).
+    last = max(
+        (
+            w.start()
+            for w in _WORD.finditer(name)
+            if w.group().casefold() in _PROCESSORS
+        ),
+        default=-1,
+    )
+    cuts = [via.start() for via in _VIA.finditer(name) if via.end() <= last]
+    if cuts:
+        name = name[: cuts[-1]]
     name = name.strip().strip("\"'").strip()
     words = set(_normal(name).split())
     if (
@@ -355,8 +373,9 @@ def sender_vendor(
         and "@" not in name
         and _normal(name) not in _GENERIC_NAMES
         and not is_label_vendor(name)
-        # A processor's name made only of its own and mailbox words.
-        and not (processor and words <= _PROCESSORS | _GENERIC_WORDS)
+        # A processor's name made only of its own and mailbox words, from
+        # any domain ("Shopify" sending from its own mail domain).
+        and not words <= _PROCESSORS | _GENERIC_WORDS
     ):
         return name
     return None if processor else domain

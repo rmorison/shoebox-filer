@@ -104,7 +104,10 @@ _UTILITY = "Water District\nCustomer account 000123-0042\nAutopay scheduled"
         ("Payment from account ending 1234", "1234", True),
         ("Paid by ACH from account ending 1234", "1234", True),
         ("Payment to account 12345-0042", "0042", False),
-        ("Debited to account ending 1234", "1234", True),
+        ("Debited to account ending 1234", "1234", False),
+        ("$20.00 debited to your account 0042", "0042", False),
+        ("Charged to your account 0042", "0042", False),
+        ("Charged to your card 1234", "1234", True),
         # A vendor-number word between the payment and "from" unties it.
         ("Payment on loan with account 0042", "0042", False),
         ("Payment for policy from account 0042", "0042", False),
@@ -163,7 +166,10 @@ _UTILITY = "Water District\nCustomer account 000123-0042\nAutopay scheduled"
         "payment from account",
         "paid by ach from account",
         "payment to the vendor's account",
-        "debited to account",
+        "debited to an account is unsure",
+        "debited to your vendor account",
+        "charged to your vendor account",
+        "charged to your card",
         "payment on loan",
         "payment for policy",
         "payment of invoice",
@@ -190,6 +196,17 @@ def test_long_runs_are_read_in_linear_time(text: str) -> None:
     # The check runs over whole emails and PDF text: no regex backtracking.
     began = time.perf_counter()
     last4_is_tied("1234", text)
+    assert time.perf_counter() - began < 0.5
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Acme" + " " * 5000 + "x", "via " * 5000 + "Square", "Acme " + "via  " * 5000],
+    ids=["space run", "via run", "via and spaces"],
+)
+def test_long_display_names_are_read_in_linear_time(name: str) -> None:
+    began = time.perf_counter()
+    sender_vendor(f'"{name}" <r@squareup.com>', "Receipt")
     assert time.perf_counter() - began < 0.5
 
 
@@ -307,7 +324,19 @@ def test_names(vendor: str) -> None:
         ("Shopify <mailer@shopify.com>", "Receipt", None),
         ("Bella Via Ristorante <x@bella.example>", "Receipt", "Bella Via Ristorante"),
         ("Via Rail <x@viarail.example>", "Receipt", "Via Rail"),
-        ("Clover <x@cloverfoodlab.example>", "Receipt", "Clover"),
+        ("Clover <x@cloverfoodlab.example>", "Receipt", "cloverfoodlab.example"),
+        ("Shopify <mailer@shopifyemail.com>", "Receipt", None),
+        ("Stripe <x@acme.example>", "Receipt", "acme.example"),
+        (
+            "Bella Via Ristorante via Square <r@squareup.com>",
+            "Receipt",
+            "Bella Via Ristorante",
+        ),
+        (
+            "Acme Coffee via Paddle <x@paddle.example>",
+            "Receipt",
+            "Acme Coffee via Paddle",
+        ),
         ("A Person <someone@gmail.com>", "Receipt", None),
         ("", "Receipt", None),
         (None, None, None),
@@ -336,6 +365,10 @@ def test_names(vendor: str) -> None:
         "via inside a name",
         "via first",
         "processor word on another domain",
+        "processor mail domain",
+        "processor name on a merchant domain",
+        "last via",
+        "unlisted processor kept whole",
         "webmail",
         "empty",
         "drive item",
