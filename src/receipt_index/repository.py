@@ -21,6 +21,8 @@ from receipt_index.models import (
     ProvenanceSummary,
     Receipt,
     ReceiptEvent,
+    ReceiptWithItems,
+    StoredLineItem,
     SyncState,
 )
 from receipt_index.store import LOCAL_SCHEME, split_ref
@@ -390,6 +392,8 @@ def _receipt_filters(
     last4: str | None = None,
     payer: str | None = None,
     kinds: Sequence[str] | None = None,
+    item: str | None = None,
+    sku: str | None = None,
     include_merged: bool = False,
 ) -> tuple[str, dict[str, object]]:
     """Build the WHERE clause and parameters shared by search and count.
@@ -444,6 +448,21 @@ def _receipt_filters(
         clauses.append("kind = ANY(%(kinds)s)")
         params["kinds"] = list(kinds)
 
+    matches: list[str] = []
+    if item is not None:
+        matches.append("i.description ILIKE %(item)s")
+        params["item"] = f"%{_escape_like(item)}%"
+    if sku is not None:
+        matches.append("i.sku = %(sku)s")
+        params["sku"] = sku
+    if matches:
+        # One EXISTS: the same item matches both, and a receipt with several
+        # matching items is found once.
+        clauses.append(
+            "EXISTS (SELECT 1 FROM receipt.line_items i"
+            f" WHERE i.receipt_id = receipts.id AND {' AND '.join(matches)})"
+        )
+
     if needs_review:
         clauses.append(_NEEDS_REVIEW)
 
@@ -482,6 +501,8 @@ def search_receipts(
     last4: str | None = None,
     payer: str | None = None,
     kinds: Sequence[str] | None = None,
+    item: str | None = None,
+    sku: str | None = None,
     include_merged: bool = False,
 ) -> list[Receipt]:
     """Search receipts with optional filters, combined with AND.
@@ -490,6 +511,8 @@ def search_receipts(
     ``limit``/``offset`` pages are stable between calls. ``order_number``
     and ``last4`` match exactly; ``payer`` is a case-insensitive substring.
     ``kinds`` keeps only those kinds (every kind when None or empty).
+    ``item`` is a case-insensitive substring of an item's description and
+    ``sku`` its exact SKU; given together, one item must match both.
     A purchase comes with its ``refunded`` and ``net_paid``. ``needs_review``
     keeps receipts still missing a paid amount or whose latest extraction
     failed or was gated, lowest paid-amount confidence first.
@@ -507,6 +530,8 @@ def search_receipts(
         last4=last4,
         payer=payer,
         kinds=kinds,
+        item=item,
+        sku=sku,
         include_merged=include_merged,
     )
     order = (
@@ -535,6 +560,8 @@ def count_receipts(
     last4: str | None = None,
     payer: str | None = None,
     kinds: Sequence[str] | None = None,
+    item: str | None = None,
+    sku: str | None = None,
     include_merged: bool = False,
 ) -> int:
     """Count the receipts that ``search_receipts`` would return unpaged."""
@@ -551,6 +578,8 @@ def count_receipts(
         last4=last4,
         payer=payer,
         kinds=kinds,
+        item=item,
+        sku=sku,
         include_merged=include_merged,
     )
     cur = conn.execute(
@@ -1047,6 +1076,30 @@ def with_provenance(
                 "suspected_duplicate_of": suspected.get(r.id, []),
             }
         )
+        for r in receipts
+    ]
+
+
+def with_line_items(
+    conn: psycopg.Connection[dict[str, Any]], receipts: list[Receipt]
+) -> list[ReceiptWithItems]:
+    """The receipts with their stored items, in one query for the whole list."""
+    found: dict[UUID, list[StoredLineItem]] = {}
+    for row in conn.execute(
+        """\
+        SELECT receipt_id, position, description, quantity, unit_price,
+               line_total, sku
+        FROM receipt.line_items
+        WHERE receipt_id = ANY(%(ids)s)
+        ORDER BY receipt_id, position
+        """,
+        {"ids": [r.id for r in receipts]},
+    ).fetchall():
+        found.setdefault(row["receipt_id"], []).append(
+            StoredLineItem.model_validate(row)
+        )
+    return [
+        ReceiptWithItems.model_validate({**dict(r), "line_items": found.get(r.id, [])})
         for r in receipts
     ]
 

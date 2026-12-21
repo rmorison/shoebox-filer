@@ -486,7 +486,7 @@ _NUMBER_TEXT = re.compile(
 
 
 class LineItem(BaseModel):
-    """One item a receipt lists, as printed on it."""
+    """One item a receipt lists, as cleaned for storing."""
 
     description: str
     quantity: Decimal | None = None
@@ -970,6 +970,8 @@ class Receipt(BaseModel):
     file_name: str | None = None
     created_at: datetime
     updated_at: datetime
+    # What the stored list of items means (ItemSet); None when never read.
+    line_items_state: LineItemsState | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -997,6 +999,31 @@ class Receipt(BaseModel):
         # 0 - x, not -x: a refund of 0.00 (all store credit) stays 0.00,
         # where -Decimal("0.00") would print as -0.00.
         return Decimal(0) - self.effective_amount
+
+
+class StoredLineItem(BaseModel):
+    """One of a receipt's stored items.
+
+    ``position`` counts the stored items from 1, in document order: an item
+    that couldn't be stored leaves no gap.
+    """
+
+    position: int
+    description: str
+    quantity: Decimal | None
+    unit_price: Decimal | None
+    line_total: Decimal | None
+    sku: str | None
+
+
+class ReceiptWithItems(Receipt):
+    """A receipt with its stored items, in document order.
+
+    A type of its own, so a receipt read without its items never shows an
+    empty list where it has some.
+    """
+
+    line_items: list[StoredLineItem]
 
 
 EventType = Literal[

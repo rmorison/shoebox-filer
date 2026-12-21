@@ -508,8 +508,9 @@ def _insert_receipt(
         file_name=raw.file_name,
         commit=False,
     )
-    replace_line_items(conn, receipt.id, values["line_items"])
-    return receipt
+    items = values["line_items"]
+    replace_line_items(conn, receipt.id, items)
+    return receipt.model_copy(update={"line_items_state": items.state})
 
 
 def _record_extraction(

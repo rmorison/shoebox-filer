@@ -27,9 +27,12 @@ from receipt_index.models import Attachment, Provenance, RawReceipt
 from receipt_index.reextract import run_reextract
 from receipt_index.renderer import Rendition
 from receipt_index.repository import (
+    count_receipts,
     get_receipt_by_id,
     replace_line_items,
+    search_receipts,
     select_for_reextract,
+    with_line_items,
 )
 from receipt_index.store import LocalEvidenceStore
 from tests.pdfs import make_pdf
@@ -544,6 +547,82 @@ class TestOtherChanges:
         )
         assert _rows(pg_conn, receipt.id) == before
         assert _state(pg_conn, receipt.id) == "complete"
+
+
+class TestSearch:
+    """`--item` and `--sku`: the page and its count use the same filters."""
+
+    @staticmethod
+    def _find(conn: Conn, **filters: Any) -> list[Any]:
+        found = [r.id for r in search_receipts(conn, **filters)]
+        assert count_receipts(conn, **filters) == len(found)
+        conn.rollback()
+        return found
+
+    def test_a_receipt_with_two_matching_items_is_found_once(
+        self, app: _App, pg_conn: Conn
+    ) -> None:
+        bolts = app.ingest(_answer([_BOLTS, {**_BOLTS, "description": "Hex key"}]))
+        app.ingest(_answer([_GLUE]))
+        app.ingest(_answer([]))
+        assert self._find(pg_conn, item="hEX") == [bolts.id]
+        assert self._find(pg_conn, sku="HB-M8") == [bolts.id]
+
+    def test_a_sku_is_exact(self, app: _App, pg_conn: Conn) -> None:
+        app.ingest(_answer([_BOLTS]))
+        for sku in ("HB-M", "hb-m8", "HB-M8%"):
+            assert self._find(pg_conn, sku=sku) == []
+
+    def test_one_item_must_match_both(self, app: _App, pg_conn: Conn) -> None:
+        receipt = app.ingest(_answer([_BOLTS, _GLUE]))
+        assert self._find(pg_conn, item="bolts", sku="HB-M8") == [receipt.id]
+        assert self._find(pg_conn, item="glue", sku="HB-M8") == []
+
+    def test_wildcards_are_literal(self, app: _App, pg_conn: Conn) -> None:
+        percent = app.ingest(_answer([{**_GLUE, "description": "Glue 50% off"}]))
+        under = app.ingest(_answer([{**_GLUE, "description": "Part A_1"}]))
+        back = app.ingest(_answer([{**_GLUE, "description": r"Cable \\ plug"}]))
+        app.ingest(_answer([{**_GLUE, "description": "Glue 500 AB1"}]))
+        assert self._find(pg_conn, item="50%") == [percent.id]
+        assert self._find(pg_conn, item="A_1") == [under.id]
+        assert self._find(pg_conn, item="\\") == [back.id]
+
+    def test_merged_receipts_are_left_out(self, app: _App, pg_conn: Conn) -> None:
+        kept = app.ingest(_answer([_BOLTS]))
+        emptied = app.ingest(_answer([_GLUE]))
+        prov = pg_conn.execute(
+            "SELECT id FROM receipt.provenance WHERE receipt_id = %s", (emptied.id,)
+        ).fetchone()
+        assert prov is not None
+        duplicates.link(pg_conn, prov["id"], kept.id, actor=_PERSON)
+        pg_conn.commit()
+        assert self._find(pg_conn, item="glue") == []
+        assert self._find(pg_conn, item="glue", include_merged=True) == [emptied.id]
+
+    def test_filters_combine(self, app: _App, pg_conn: Conn) -> None:
+        purchase = app.ingest(_answer([_BOLTS]))
+        refund = app.ingest(_answer([_BOLTS], kind="refund"))
+        assert set(self._find(pg_conn, item="bolts")) == {purchase.id, refund.id}
+        assert self._find(pg_conn, item="bolts", kinds=["refund"]) == [refund.id]
+        unpaid = app.ingest(_answer([_BOLTS], paid_amount=None))
+        app.ingest(_answer([_GLUE], paid_amount=None))
+        assert self._find(pg_conn, item="bolts", needs_review=True) == [unpaid.id]
+
+
+class TestWithLineItems:
+    def test_each_receipt_gets_its_own_in_order(self, app: _App, pg_conn: Conn) -> None:
+        many = [{**_GLUE, "description": f"Item {n}"} for n in range(1, 13)]
+        receipts = [app.ingest(_answer(items)) for items in ([_BOLTS, _GLUE], [], many)]
+        two, none, twelve = with_line_items(pg_conn, receipts)
+        assert [tuple(i.model_dump(mode="json").values()) for i in two.line_items] == [
+            _BOLTS_ROW,
+            _GLUE_ROW,
+        ]
+        assert two.line_items_state == "complete"
+        assert (none.line_items, none.line_items_state) == ([], "none")
+        assert [i.position for i in twelve.line_items] == list(range(1, 13))
+        assert twelve.line_items[11].description == "Item 12"
+        assert with_line_items(pg_conn, []) == []
 
 
 _Scratch = tuple[Conn, str]

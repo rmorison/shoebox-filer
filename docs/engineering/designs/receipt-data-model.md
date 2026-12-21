@@ -481,14 +481,14 @@ A receipt's items are one value: they are written, kept, compared and replaced a
 
 | State | Meaning | Rows |
 |---|---|---|
-| null | Not read for items (or the schema was rolled back since) | 0 |
-| `none` | Read, and the receipt lists no items (or is a statement) | 0 |
+| null | No reading for items is stored: never read, only by a run that wasn't applied, or the schema was rolled back since | 0 |
+| `none` | Read, and the receipt lists no items (or was a statement when it was read) | 0 |
 | `complete` | Every item the receipt lists is stored | 1 or more |
-| `incomplete` | The receipt has items, or printed item prices, that aren't stored | 0 or more |
+| `incomplete` | The receipt has items, or printed item prices, that aren't stored or may not be | 0 or more |
 
 `complete` is the model's word (`line_items_complete`) plus the checks below, not proof. The model gives a flag and not a printed count, because a printed "Items: 12" usually counts units and not lines. A receipt is `incomplete` when the model says so, when cleaning dropped an item or a printed price, when the model returns more than 100 items, and when it was read without items at the output limit. An attachment whose content isn't sent to the model is marked "(content not included)" in the prompt, so that the model doesn't call a list complete when some of it may be in a file it never saw.
 
-**What is an item.** Goods and services, in the document's order (`position`). A discount on its own line is an item with a negative `line_total`. Tax, shipping, tips, order-wide fees, totals and payments aren't items, so items needn't add up to `amount` or `paid_amount`. Quantities, unit prices and totals are stored as printed, with no check that they multiply out, since rounding and bundles make such a check fail on real receipts. `unit_price` has four decimals for fuel and parts prices.
+**What is an item.** Goods and services, in the document's order (`position`). A discount on its own line is an item with a negative `line_total`. Tax, shipping, tips, order-wide fees, totals and payments aren't items, so items needn't add up to `amount` or `paid_amount`. Quantities, unit prices and totals are stored as printed, apart from the cleaning and sign rules below, with no check that they multiply out, since rounding and bundles make such a check fail on real receipts. `unit_price` has four decimals for fuel and parts prices.
 
 **Cleaning.** The model's items are cleaned before validation, so a bad value in them can't fail the receipt or cost a second call. (An answer that isn't valid JSON still can, as for any field.) What is stored, in the table and in `extractions.output`, is the cleaned list:
 
@@ -514,7 +514,7 @@ The card check matches about one in ten numbers of 13 to 19 digits by chance, so
 - A `statement` stores no items, and its state is `none`. When the run read a statement but the receipt keeps another kind, an empty list is `incomplete`, since the model was told to list none.
 - On a `refund` or `credit` whose line totals add up to less than zero, every line total changes sign and unit prices become positive, so that returned items are positive as the receipt's own amounts are.
 
-A later change of kind leaves the stored items as they are.
+A later change of kind leaves the stored items, their signs and the state as they are.
 
 **Re-extraction** treats the set as one field, `line_items`, with two rules of its own:
 
@@ -541,7 +541,7 @@ Writing a set always updates the `receipts` row, so `updated_at` moves with the 
 
 **Known limit: a second copy's items are dropped.** When an item joins an existing receipt as a duplicate, nothing extracted from it is applied, its items included. So when an email that lists no items arrives first and a scan that does is joined to it, the receipt has no items, and its state describes the copy it was read from. To recover them, `unlink` the scan's provenance record, which reads it again into a receipt of its own, then `link` the email's record to that receipt. Between the two steps the purchase counts twice in totals, and the second is refused if the email's receipt has hand edits. Merging two receipts moves no items: each keeps its own.
 
-Still to be built: search by `--sku` (exact) and `--item` (substring over line-item descriptions), and the items in `show` and JSON output.
+**Reading them.** `search --sku` matches a SKU exactly and `--item` a part of a description in any case; given both, one item must match both. `show` and the JSON of `show` and `search` list the items beside `line_items_state`. The MCP `get_receipt` lists them too. `search_receipts` gives the state only, since a page of 200 receipts could hold 20,000 items, and so does the JSON of `edit`, `refund` and `duplicates`.
 
 ### 6. Refunds and returns
 

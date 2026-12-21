@@ -703,12 +703,13 @@ class TestCheckReadOnlyRole:
         with pytest.raises(RoleCheckError, match="SELECT"):
             check_read_only_role(self._conn([], can_read=False))
 
-    def test_the_select_check_covers_the_statement_tables(self) -> None:
+    def test_the_select_check_covers_every_table_read(self) -> None:
         conn = self._conn([])
         check_read_only_role(conn)
         sql = conn.execute.call_args_list[2].args[0]
         for table in (
             "receipt.receipts",
+            "receipt.line_items",
             "receipt.ingest_log",
             "receipt.statements",
             "receipt.statement_revisions",

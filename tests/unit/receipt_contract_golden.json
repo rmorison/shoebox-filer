@@ -1,7 +1,7 @@
 {
   "get_receipt": {
     "text": [
-      "{\n  \"id\": \"019572a0-0000-7000-8000-000000000001\",\n  \"source_id\": \"<msg-1@example.com>\",\n  \"source_type\": \"imap\",\n  \"source_name\": \"test-email\",\n  \"vendor\": \"Café Ünïcode Parking\",\n  \"amount\": \"42.99\",\n  \"paid_amount\": \"40.00\",\n  \"effective_amount\": \"40.00\",\n  \"kind\": \"purchase\",\n  \"signed_amount\": \"40.00\",\n  \"refund_of\": null,\n  \"refunded\": null,\n  \"net_paid\": null,\n  \"currency\": \"USD\",\n  \"receipt_date\": \"2025-06-15\",\n  \"description\": \"Parking\",\n  \"confidence\": 0.95,\n  \"field_confidence\": {},\n  \"manual_fields\": [],\n  \"order_number\": null,\n  \"payment_method\": null,\n  \"payment_last4\": \"1234\",\n  \"payer\": null,\n  \"merged_into_id\": null,\n  \"merged_at\": null,\n  \"provenance\": [],\n  \"suspected_duplicate_of\": [],\n  \"pdf_path\": \"2025/06/2025-06-15__acme-parking__42.99.pdf\",\n  \"email_subject\": \"Your receipt\",\n  \"email_sender\": \"billing@example.com\",\n  \"email_date\": \"2025-06-15T10:30:00Z\",\n  \"file_name\": null,\n  \"created_at\": \"2025-06-15T12:00:00Z\",\n  \"updated_at\": \"2025-06-15T12:00:00Z\",\n  \"file\": {\n    \"path\": \"<STORE>/2025/06/2025-06-15__acme-parking__42.99.pdf\",\n    \"exists\": true\n  },\n  \"contract_version\": 1\n}"
+      "{\n  \"id\": \"019572a0-0000-7000-8000-000000000001\",\n  \"source_id\": \"<msg-1@example.com>\",\n  \"source_type\": \"imap\",\n  \"source_name\": \"test-email\",\n  \"vendor\": \"Café Ünïcode Parking\",\n  \"amount\": \"42.99\",\n  \"paid_amount\": \"40.00\",\n  \"effective_amount\": \"40.00\",\n  \"kind\": \"purchase\",\n  \"signed_amount\": \"40.00\",\n  \"refund_of\": null,\n  \"refunded\": null,\n  \"net_paid\": null,\n  \"currency\": \"USD\",\n  \"receipt_date\": \"2025-06-15\",\n  \"description\": \"Parking\",\n  \"confidence\": 0.95,\n  \"field_confidence\": {},\n  \"manual_fields\": [],\n  \"order_number\": null,\n  \"payment_method\": null,\n  \"payment_last4\": \"1234\",\n  \"payer\": null,\n  \"merged_into_id\": null,\n  \"merged_at\": null,\n  \"provenance\": [],\n  \"suspected_duplicate_of\": [],\n  \"pdf_path\": \"2025/06/2025-06-15__acme-parking__42.99.pdf\",\n  \"email_subject\": \"Your receipt\",\n  \"email_sender\": \"billing@example.com\",\n  \"email_date\": \"2025-06-15T10:30:00Z\",\n  \"file_name\": null,\n  \"created_at\": \"2025-06-15T12:00:00Z\",\n  \"updated_at\": \"2025-06-15T12:00:00Z\",\n  \"line_items_state\": \"complete\",\n  \"file\": {\n    \"path\": \"<STORE>/2025/06/2025-06-15__acme-parking__42.99.pdf\",\n    \"exists\": true\n  },\n  \"line_items\": [\n    {\n      \"position\": 1,\n      \"description\": \"Hex bolts M8 x 40mm, pack of 50\",\n      \"quantity\": \"2.000\",\n      \"unit_price\": \"12.4900\",\n      \"line_total\": \"24.98\",\n      \"sku\": \"HB-M8-40-50\"\n    },\n    {\n      \"position\": 2,\n      \"description\": \"Wood glue 500 ml\",\n      \"quantity\": \"1.000\",\n      \"unit_price\": null,\n      \"line_total\": \"9.00\",\n      \"sku\": null\n    },\n    {\n      \"position\": 3,\n      \"description\": \"Loyalty discount\",\n      \"quantity\": null,\n      \"unit_price\": null,\n      \"line_total\": \"-2.50\",\n      \"sku\": null\n    }\n  ],\n  \"contract_version\": 1\n}"
     ],
     "structured": {
       "id": "019572a0-0000-7000-8000-000000000001",
@@ -38,16 +38,43 @@
       "file_name": null,
       "created_at": "2025-06-15T12:00:00Z",
       "updated_at": "2025-06-15T12:00:00Z",
+      "line_items_state": "complete",
       "file": {
         "path": "<STORE>/2025/06/2025-06-15__acme-parking__42.99.pdf",
         "exists": true
       },
+      "line_items": [
+        {
+          "position": 1,
+          "description": "Hex bolts M8 x 40mm, pack of 50",
+          "quantity": "2.000",
+          "unit_price": "12.4900",
+          "line_total": "24.98",
+          "sku": "HB-M8-40-50"
+        },
+        {
+          "position": 2,
+          "description": "Wood glue 500 ml",
+          "quantity": "1.000",
+          "unit_price": null,
+          "line_total": "9.00",
+          "sku": null
+        },
+        {
+          "position": 3,
+          "description": "Loyalty discount",
+          "quantity": null,
+          "unit_price": null,
+          "line_total": "-2.50",
+          "sku": null
+        }
+      ],
       "contract_version": 1
     }
   },
   "search_receipts": {
     "text": [
-      "{\n  \"contract_version\": 1,\n  \"receipts\": [\n    {\n      \"id\": \"019572a0-0000-7000-8000-000000000001\",\n      \"source_id\": \"<msg-1@example.com>\",\n      \"source_type\": \"imap\",\n      \"source_name\": \"test-email\",\n      \"vendor\": \"Café Ünïcode Parking\",\n      \"amount\": \"42.99\",\n      \"paid_amount\": \"40.00\",\n      \"effective_amount\": \"40.00\",\n      \"kind\": \"purchase\",\n      \"signed_amount\": \"40.00\",\n      \"refund_of\": null,\n      \"refunded\": null,\n      \"net_paid\": null,\n      \"currency\": \"USD\",\n      \"receipt_date\": \"2025-06-15\",\n      \"description\": \"Parking\",\n      \"confidence\": 0.95,\n      \"field_confidence\": {},\n      \"manual_fields\": [],\n      \"order_number\": null,\n      \"payment_method\": null,\n      \"payment_last4\": \"1234\",\n      \"payer\": null,\n      \"merged_into_id\": null,\n      \"merged_at\": null,\n      \"provenance\": [],\n      \"suspected_duplicate_of\": [],\n      \"pdf_path\": \"2025/06/2025-06-15__acme-parking__42.99.pdf\",\n      \"email_subject\": \"Your receipt\",\n      \"email_sender\": \"billing@example.com\",\n      \"email_date\": \"2025-06-15T10:30:00Z\",\n      \"file_name\": null,\n      \"created_at\": \"2025-06-15T12:00:00Z\",\n      \"updated_at\": \"2025-06-15T12:00:00Z\",\n      \"file\": {\n        \"path\": \"<STORE>/2025/06/2025-06-15__acme-parking__42.99.pdf\",\n        \"exists\": true\n      }\n    }\n  ],\n  \"total\": 1,\n  \"limit\": 50,\n  \"offset\": 0,\n  \"next_offset\": null\n}"
+      "{\n  \"contract_version\": 1,\n  \"receipts\": [\n    {\n      \"id\": \"019572a0-0000-7000-8000-000000000001\",\n      \"source_id\": \"<msg-1@example.com>\",\n      \"source_type\": \"imap\",\n      \"source_name\": \"test-email\",\n      \"vendor\": \"Café Ünïcode Parking\",\n      \"amount\": \"42.99\",\n      \"paid_amount\": \"40.00\",\n      \"effective_amount\": \"40.00\",\n      \"kind\": \"purchase\",\n      \"signed_amount\": \"40.00\",\n      \"refund_of\": null,\n      \"refunded\": null,\n      \"net_paid\": null,\n      \"currency\": \"USD\",\n      \"receipt_date\": \"2025-06-15\",\n      \"description\": \"Parking\",\n      \"confidence\": 0.95,\n      \"field_confidence\": {},\n      \"manual_fields\": [],\n      \"order_number\": null,\n      \"payment_method\": null,\n      \"payment_last4\": \"1234\",\n      \"payer\": null,\n      \"merged_into_id\": null,\n      \"merged_at\": null,\n      \"provenance\": [],\n      \"suspected_duplicate_of\": [],\n      \"pdf_path\": \"2025/06/2025-06-15__acme-parking__42.99.pdf\",\n      \"email_subject\": \"Your receipt\",\n      \"email_sender\": \"billing@example.com\",\n      \"email_date\": \"2025-06-15T10:30:00Z\",\n      \"file_name\": null,\n      \"created_at\": \"2025-06-15T12:00:00Z\",\n      \"updated_at\": \"2025-06-15T12:00:00Z\",\n      \"line_items_state\": \"complete\",\n      \"file\": {\n        \"path\": \"<STORE>/2025/06/2025-06-15__acme-parking__42.99.pdf\",\n        \"exists\": true\n      }\n    }\n  ],\n  \"total\": 1,\n  \"limit\": 50,\n  \"offset\": 0,\n  \"next_offset\": null\n}"
     ],
     "structured": {
       "contract_version": 1,
@@ -87,6 +114,7 @@
           "file_name": null,
           "created_at": "2025-06-15T12:00:00Z",
           "updated_at": "2025-06-15T12:00:00Z",
+          "line_items_state": "complete",
           "file": {
             "path": "<STORE>/2025/06/2025-06-15__acme-parking__42.99.pdf",
             "exists": true

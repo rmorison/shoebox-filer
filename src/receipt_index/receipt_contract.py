@@ -4,7 +4,7 @@ The MCP receipt tools (``search_receipts`` and ``get_receipt`` in
 ``mcp_server``) serve this contract. Its document is
 ``docs/engineering/designs/receipt-read-contract.md``; a test holds the
 document's tables and the constants below to each other, and another holds
-the tools' advertised output schemas to ``STABLE_RECEIPT_FIELDS``.
+the tools' advertised output schemas to the field names.
 
 This module imports nothing from MCP, as ``statement_contract`` doesn't.
 """
@@ -36,9 +36,23 @@ STABLE_RECEIPT_FIELDS: Final = (
     "payment_last4",
     "kind",
     "merged_into_id",
+    "line_items_state",
 )
-"""The receipt fields under the contract; every other field is served but
-can change without a version change."""
+"""The receipt fields under the contract in both tools; every other field but
+``GET_RECEIPT_FIELDS`` is served but can change without a version change."""
+
+GET_RECEIPT_FIELDS: Final = ("line_items",)
+"""The receipt fields under the contract that only ``get_receipt`` returns."""
+
+STABLE_LINE_ITEM_FIELDS: Final = (
+    "position",
+    "description",
+    "quantity",
+    "unit_price",
+    "line_total",
+    "sku",
+)
+"""The fields of each entry of ``line_items`` under the contract."""
 
 STABLE_ENVELOPE_FIELDS: Final = (
     "contract_version",
