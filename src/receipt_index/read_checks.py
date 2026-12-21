@@ -139,8 +139,11 @@ def last4_is_tied(last4: str, text: str) -> bool:
     payment from an account (``card``, ``Visa``, ``checking``, ``paid
     from``), it is tied, unless a word naming the vendor's number
     (``account``, ``member``, ``ID``, ``invoice``) comes after it. A
-    weaker cue (``ending``, ``bank``, ``last 4 digits``) or a mask
-    (``••••1234``) ties it only when no such word is there at all.
+    weaker cue (``ending``, ``bank``, ``last 4 digits``; not ``ending
+    balance``) or a mask (``••••1234``) ties it only when no such word is
+    there at all. A payment from a bare account (``paid from your
+    account``) ties it only with a mask or a weaker cue after the phrase,
+    and no such word after it.
     """
     for match in _GROUP.finditer(text):
         if len(match.group(0)) < 4 or match.group(0)[-4:] != last4:
