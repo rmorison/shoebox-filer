@@ -1,0 +1,389 @@
+"""The checks on a reading: last4 tied to a card, and label vendors.
+
+Every receipt here is made up: the shapes are those of bill-pay,
+subscription, utility, insurance, coworking and store receipts.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from receipt_index.extraction import (
+    _SYSTEM_PROMPT,
+    DOCUMENT_SYSTEM_PROMPT,
+    extract_from_rendition,
+    extract_metadata,
+)
+from receipt_index.models import Attachment, RawReceipt, ReceiptMetadata
+from receipt_index.read_checks import (
+    INFERRED_VENDOR_CONFIDENCE,
+    check_reading,
+    is_label_vendor,
+    last4_is_tied,
+    sender_vendor,
+)
+from tests.pdfs import make_pdf
+
+# ---------------------------------------------------------------------------
+# last4 against the text
+# ---------------------------------------------------------------------------
+
+_BILL_PAY = (
+    "Gas Co. payment received\n"
+    "Gas Co. payment, account 12-345-6789-0042, paid from checking ending 1234\n"
+    "Amount 84.10"
+)
+_SUBSCRIPTION = (
+    "Thanks for renewing your membership.\nMember ID 5550 1234\nVisa ending 4242"
+)
+_INSURANCE = "Premium payment received\nPolicy number HX-0099-3377\nAmount 210.00"
+_UTILITY = "Water District\nCustomer account 000123-0042\nAutopay scheduled"
+
+
+@pytest.mark.parametrize(
+    ("text", "last4", "tied"),
+    [
+        (_BILL_PAY, "1234", True),
+        (_BILL_PAY, "0042", False),
+        (_SUBSCRIPTION, "4242", True),
+        (_SUBSCRIPTION, "1234", False),
+        (_INSURANCE, "3377", False),
+        (_UTILITY, "0042", False),
+        ("Paid with Visa •••• 4242", "4242", True),
+        ("Card: XXXX-XXXX-XXXX-4242", "4242", True),
+        ("************4242", "4242", True),
+        ("Mastercard 5555 4444 3333 1111", "1111", True),
+        ("Debit card 1111", "1111", True),
+        ("Paid from savings account ending 9876", "9876", True),
+        # A card word on another line ties nothing.
+        ("Visa\nAccount 4242", "4242", False),
+        # Nor does one before another number.
+        ("Card on file 0001, invoice 4242", "4242", False),
+        # Not in the text at all.
+        ("Thanks for your order", "4242", False),
+    ],
+    ids=[
+        "bill-pay checking",
+        "bill-pay account number",
+        "subscription visa",
+        "subscription member id",
+        "insurance policy number",
+        "utility account number",
+        "masked bullets",
+        "masked xs",
+        "masked stars",
+        "card brand before full number",
+        "debit card",
+        "savings ending",
+        "cue on another line",
+        "cue before another number",
+        "absent",
+    ],
+)
+def test_last4_is_tied(text: str, last4: str, tied: bool) -> None:
+    assert last4_is_tied(last4, text) is tied
+
+
+def _metadata(**overrides: Any) -> ReceiptMetadata:
+    values: dict[str, Any] = {
+        "vendor": "Gas Co.",
+        "amount": Decimal("84.10"),
+        "paid_amount": Decimal("84.10"),
+        "date": date(2026, 10, 27),
+        "confidence": 0.9,
+        "field_confidence": {
+            "vendor": 0.9,
+            "amount": 0.9,
+            "paid_amount": 0.9,
+            "date": 0.9,
+            "payment": 0.8,
+        },
+        "payment": {"method": "bank", "last4": "0042", "payer": None},
+    }
+    values.update(overrides)
+    return ReceiptMetadata.model_validate(values)
+
+
+class TestLast4OnAReading:
+    def test_an_untied_last4_is_dropped(self) -> None:
+        metadata = _metadata(
+            payment={"method": "bank", "last4": "0042", "payer": "J DOE"}
+        )
+        check_reading(metadata, text=_BILL_PAY, sender=None, subject=None)
+        assert metadata.payment is not None
+        assert metadata.payment.last4 is None
+        assert (metadata.payment.method, metadata.payment.payer) == ("bank", "J DOE")
+        assert metadata.field_confidence.payment == 0.8
+
+    def test_a_tied_last4_is_kept(self) -> None:
+        metadata = _metadata(payment={"method": "bank", "last4": "1234"})
+        check_reading(metadata, text=_BILL_PAY, sender=None, subject=None)
+        assert metadata.payment is not None
+        assert metadata.payment.last4 == "1234"
+
+    def test_a_payment_left_empty_goes_with_its_confidence(self) -> None:
+        metadata = _metadata(payment={"last4": "3377"})
+        check_reading(metadata, text=_INSURANCE, sender=None, subject=None)
+        assert metadata.payment is None
+        assert metadata.field_confidence.payment is None
+
+    def test_no_text_means_no_check(self) -> None:
+        # A scan or image: the digits can't be checked here.
+        metadata = _metadata(payment={"method": "card", "last4": "0042"})
+        check_reading(metadata, text=None, sender=None, subject=None)
+        assert metadata.payment is not None
+        assert metadata.payment.last4 == "0042"
+
+
+# ---------------------------------------------------------------------------
+# Label vendors and the sender
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "vendor",
+    [
+        "Operator Name",
+        "operator name:",
+        "Merchant",
+        "VENDOR",
+        "Unknown",
+        "Unknown Vendor",
+        "N/A",
+        "  ",
+        "{{operator_name}}",
+        "[Vendor]",
+        "<Company Name>",
+    ],
+)
+def test_labels(vendor: str) -> None:
+    assert is_label_vendor(vendor)
+
+
+@pytest.mark.parametrize(
+    "vendor",
+    [
+        "Acme Parking (U.S.), LLC",
+        "Hub Desk",
+        "Unknown Mortals Records",
+        "Merchant Square Cafe",
+        "X & Associates",
+    ],
+)
+def test_names(vendor: str) -> None:
+    assert not is_label_vendor(vendor)
+
+
+@pytest.mark.parametrize(
+    ("sender", "subject", "vendor"),
+    [
+        ("Hub Desk <billing@hubdesk.example>", "Your invoice", "Hub Desk"),
+        ('"Hub Desk" <billing@hubdesk.example>', "Your invoice", "Hub Desk"),
+        ("No Reply <no-reply@mail.gasco.example>", "Payment", "gasco.example"),
+        ("Billing <billing@water.example.co.uk>", "Bill", "example.co.uk"),
+        ("Operator Name <hello@hubdesk.example>", "Invoice", "hubdesk.example"),
+        ("billing@hubdesk.example", "Invoice", "hubdesk.example"),
+        ('"user@example.com" <user@example.com>', "Invoice", "example.com"),
+        ("Hub Desk <billing@hubdesk.example>", "Fwd: Your invoice", None),
+        ("Hub Desk <billing@hubdesk.example>", "FW: Your invoice", None),
+        ("A Person <someone@gmail.com>", "Receipt", None),
+        ("", "Receipt", None),
+        (None, None, None),
+        ("not an address", "Receipt", None),
+    ],
+    ids=[
+        "display name",
+        "quoted display name",
+        "no-reply name falls to domain",
+        "country second level",
+        "label as display name",
+        "bare address",
+        "address as display name",
+        "forwarded",
+        "forwarded FW",
+        "webmail",
+        "empty",
+        "drive item",
+        "no address",
+    ],
+)
+def test_sender_vendor(sender: str | None, subject: str | None, vendor: str) -> None:
+    assert sender_vendor(sender, subject) == vendor
+
+
+class TestVendorOnAReading:
+    def test_coworking_template_label_falls_back_to_sender(self) -> None:
+        metadata = _metadata(vendor="Operator Name", payment=None)
+        check_reading(
+            metadata,
+            text=None,
+            sender="Hub Desk <billing@hubdesk.example>",
+            subject="Your invoice for October",
+        )
+        assert metadata.vendor == "Hub Desk"
+        assert metadata.field_confidence.vendor == INFERRED_VENDOR_CONFIDENCE
+
+    def test_utility_unknown_from_no_reply_takes_the_domain(self) -> None:
+        metadata = _metadata(vendor="Unknown", payment=None)
+        check_reading(
+            metadata,
+            text=None,
+            sender="no-reply@notices.gasco.example",
+            subject="Your payment",
+        )
+        assert metadata.vendor == "gasco.example"
+
+    def test_a_lower_confidence_is_kept(self) -> None:
+        metadata = _metadata(vendor="Unknown", payment=None)
+        metadata.field_confidence.vendor = 0.2
+        check_reading(
+            metadata, text=None, sender="billing@hubdesk.example", subject="Bill"
+        )
+        assert metadata.field_confidence.vendor == 0.2
+
+    @pytest.mark.parametrize(
+        ("sender", "subject"),
+        [
+            ("Hub Desk <billing@hubdesk.example>", "Fwd: Your invoice"),
+            (None, None),
+        ],
+        ids=["forwarded", "drive item"],
+    )
+    def test_without_a_trusted_sender_the_label_stays(
+        self, sender: str | None, subject: str | None
+    ) -> None:
+        # needs-review lists it (tests/integration/test_needs_review_reads.py).
+        metadata = _metadata(vendor="Unknown", payment=None)
+        check_reading(metadata, text=None, sender=sender, subject=subject)
+        assert metadata.vendor == "Unknown"
+        assert metadata.field_confidence.vendor == 0.9
+
+    def test_a_real_vendor_is_untouched(self) -> None:
+        metadata = _metadata(vendor="Acme Parking (U.S.), LLC", payment=None)
+        check_reading(
+            metadata,
+            text=None,
+            sender="Hub Desk <billing@hubdesk.example>",
+            subject="Receipt",
+        )
+        assert metadata.vendor == "Acme Parking (U.S.), LLC"
+        assert metadata.field_confidence.vendor == 0.9
+
+
+# ---------------------------------------------------------------------------
+# The prompt rules (version 9)
+# ---------------------------------------------------------------------------
+
+_VERSION_9_RULES = (
+    "Only the payer's card or bank account that the payment came from",
+    "The vendor's account, policy, member, customer, meter, invoice or order "
+    "number is never last4. Use null when unsure.",
+    'Never a label or placeholder from a template ("Operator Name", "Merchant", '
+    '"Vendor", "Unknown").',
+    "When no merchant or seller is named, the issuing organisation (an agency, "
+    "court, utility district or school).",
+    "An exchange (items returned and others bought on one receipt) is a "
+    "purchase: amount and paid_amount are the net charged, 0 when it was even.",
+    "When no total can be read, use 0 with an amount confidence below 0.5.",
+)
+
+
+@pytest.mark.parametrize("prompt", [_SYSTEM_PROMPT, DOCUMENT_SYSTEM_PROMPT])
+@pytest.mark.parametrize("rule", _VERSION_9_RULES)
+def test_both_prompts_carry_the_version_9_rules(prompt: str, rule: str) -> None:
+    assert rule in " ".join(prompt.split())
+
+
+# ---------------------------------------------------------------------------
+# What each extraction path gives the checks
+# ---------------------------------------------------------------------------
+
+
+def _agent() -> MagicMock:
+    usage = MagicMock()
+    usage.input_tokens, usage.output_tokens = 100, 50
+    usage.cache_read_tokens, usage.requests = 0, 1
+    result = MagicMock()
+    result.output = _metadata(payment=None)
+    result.usage = usage
+    agent = MagicMock()
+    agent.run_sync.return_value = result
+    return agent
+
+
+def _raw(**fields: Any) -> RawReceipt:
+    values: dict[str, Any] = {
+        "source_id": "<a@example.com>",
+        "source_name": "mail",
+        "source_type": "imap",
+        "date": datetime(2026, 10, 27, tzinfo=UTC),
+        "subject": "Your invoice",
+        "sender": "Hub Desk <billing@hubdesk.example>",
+        "text_body": "Paid with Visa ending 4242",
+    }
+    values.update(fields)
+    return RawReceipt(**values)
+
+
+class TestPathsGiveTheChecks:
+    def test_a_text_email_gives_its_text_and_sender(self) -> None:
+        with patch("receipt_index.extraction.check_reading") as check:
+            extract_metadata(_raw(), agent=_agent())
+        kwargs = check.call_args.kwargs
+        assert "Paid with Visa ending 4242" in kwargs["text"]
+        assert kwargs["sender"] == "Hub Desk <billing@hubdesk.example>"
+        assert kwargs["subject"] == "Your invoice"
+
+    def test_an_email_with_an_image_gives_no_text(self) -> None:
+        raw = _raw(attachments=[Attachment("shot.png", "image/png", b"\x89PNG")])
+        with patch("receipt_index.extraction.check_reading") as check:
+            extract_metadata(raw, agent=_agent())
+        kwargs = check.call_args.kwargs
+        assert kwargs["text"] is None
+        assert kwargs["sender"] == "Hub Desk <billing@hubdesk.example>"
+
+    def test_a_drive_pdf_gives_its_text_and_no_sender(self) -> None:
+        pdf = make_pdf("Hub Desk invoice\nPaid with Visa ending 4242\nTotal 120.00")
+        raw = _raw(
+            source_type="gdrive",
+            subject="",
+            sender="",
+            text_body=None,
+            file_name="invoice.pdf",
+            file_content=pdf,
+            file_content_type="application/pdf",
+        )
+        with patch("receipt_index.extraction.check_reading") as check:
+            extract_metadata(raw, agent=_agent())
+        kwargs = check.call_args.kwargs
+        assert "Visa ending 4242" in kwargs["text"]
+        assert kwargs["sender"] is None
+
+    def test_a_drive_image_gives_nothing(self) -> None:
+        raw = _raw(
+            source_type="gdrive",
+            file_content=b"\x89PNG",
+            file_content_type="image/png",
+        )
+        with patch("receipt_index.extraction.check_reading") as check:
+            extract_metadata(raw, agent=_agent())
+        assert check.call_args.kwargs == {"text": None, "sender": None, "subject": None}
+
+    def test_a_rendition_gives_its_text_and_the_stored_sender(self) -> None:
+        pdf = make_pdf("Hub Desk invoice\nPaid with Visa ending 4242\nTotal 120.00")
+        with patch("receipt_index.extraction.check_reading") as check:
+            extract_from_rendition(
+                pdf,
+                subject="Fwd: Your invoice",
+                sender="Hub Desk <billing@hubdesk.example>",
+                agent=_agent(),
+            )
+        kwargs = check.call_args.kwargs
+        assert "Visa ending 4242" in kwargs["text"]
+        assert kwargs["subject"] == "Fwd: Your invoice"
+        assert kwargs["sender"] == "Hub Desk <billing@hubdesk.example>"

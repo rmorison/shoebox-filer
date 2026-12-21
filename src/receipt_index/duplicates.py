@@ -44,8 +44,12 @@ FlagReason = Literal[
 ActorKind = Literal["system", "person", "agent"]
 CandidateStatus = Literal["open", "linked", "dismissed"]
 
-# The one vendor normalization: lower case, trimmed, whitespace runs collapsed.
-_NORM = "lower(regexp_replace(btrim({}), '\\s+', ' ', 'g'))"
+# The one vendor normalization: lower case, "&" read as "and", trimmed,
+# whitespace runs collapsed. "X & Associates" is "X and Associates".
+_NORM = (
+    "lower(btrim(regexp_replace("
+    "regexp_replace({}, '\\s*&\\s*', ' and ', 'g'), '\\s+', ' ', 'g')))"
+)
 
 # A provenance record's receipt document hash, where it takes part in rule 2:
 # its certain receipt document's, or, for a Drive file not yet adopted (no

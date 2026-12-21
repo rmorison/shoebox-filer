@@ -31,6 +31,7 @@ from receipt_index.models import (
     ReceiptMetadata,
     ReceiptMetadataNoItems,
 )
+from receipt_index.read_checks import check_reading
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -50,8 +51,10 @@ _R = TypeVar("_R")
 # order_number and payment, with their field confidences. 6 added kind, and
 # asks a refund or credit for the original order number it refers to. 7 added
 # line_items, line_items_complete and the mark on an attachment left out. 8
-# asks for more items than are kept.
-EXTRACTION_PROMPT_VERSION = 8
+# asks for more items than are kept. 9 ties last4 to the payer's card or bank
+# account, keeps labels out of vendor (with the issuing organisation when no
+# merchant is named), and reads an exchange and an unreadable total.
+EXTRACTION_PROMPT_VERSION = 9
 
 # The most output tokens for one reading, thinking included. 100 line items
 # took about 10,000 when measured with names of 32 characters, and 15,484 with
@@ -65,7 +68,10 @@ EXTRACTION_OUTPUT_TOKENS: Final = 20_000
 # so that they can't drift apart. See the receipt data-model design, §1 and §2.
 _AMOUNT_RULES = """\
 - amount: The order, invoice or statement total as the document states it \
-(numeric, e.g. 42.99). May be 0 for prepaid items (e.g. prepaid postage).
+(numeric, e.g. 42.99). May be 0 for prepaid items (e.g. prepaid postage). An \
+exchange (items returned and others bought on one receipt) is a purchase: \
+amount and paid_amount are the net charged, 0 when it was even. When no total \
+can be read, use 0 with an amount confidence below 0.5.
 - paid_amount: What this transaction charged to the payer's payment methods \
 (card, bank account, wallet or cash), or for a refund, what was returned to \
 them. Rules:
@@ -110,6 +116,14 @@ order_number, payment and kind: your confidence in each, or null when the \
 field is null.{_LINE_ITEM_CONFIDENCE}
 """
 
+# What the vendor is never, and what it is when no merchant is named. Shared
+# by both prompts; read_checks.check_reading holds the first part in code.
+_VENDOR_RULE = """\
+  Never a label or placeholder from a template ("Operator Name", "Merchant", \
+"Vendor", "Unknown"). When no merchant or seller is named, the issuing \
+organisation (an agency, court, utility district or school).
+"""
+
 # The order number and payment fields, shared by both prompts. See the receipt
 # data-model design, §4. Only the last four digits of a card are ever kept.
 _ORDER_PAYMENT_RULES = """\
@@ -123,7 +137,11 @@ payment details. A card named with no amount still counts here. Its fields:
   - method: one of card, bank, wallet, cash, transfer or other (null when \
 not shown).
   - last4: only the last four digits of the card or account number, even when \
-the document shows more (null when not shown).
+the document shows more (null when not shown). Only the payer's card or bank \
+account that the payment came from, and only when the document ties the \
+digits to it ("card ending 1234", "Visa ••••1234", "paid from checking \
+ending 1234", "debit card"). The vendor's account, policy, member, customer, \
+meter, invoice or order number is never last4. Use null when unsure.
   - payer: the cardholder or bill-to name as printed (null when not shown), \
 not the person who sent or forwarded the email.
 Never write more than the last four digits of a card or account number \
@@ -196,6 +214,7 @@ You are a receipt metadata extractor. Given an email that contains or forwards \
 a receipt, extract the following fields:
 
 - vendor: The canonical business name (e.g. "Amazon", not "no-reply@amazon.com")
+{_VENDOR_RULE}\
 {_AMOUNT_RULES}\
 - currency: ISO 4217 currency code (e.g. "USD", "CAD", "EUR")
 - date: The purchase/transaction date (YYYY-MM-DD), NOT the email send date
@@ -237,6 +256,7 @@ You are a receipt metadata extractor. Given a receipt document (scanned image \
 or PDF), extract the following fields:
 
 - vendor: The business name on the receipt (or payment recipient)
+{_VENDOR_RULE}\
 {_AMOUNT_RULES}\
 - currency: ISO 4217 currency code (e.g. "USD")
 - date: The transaction date (YYYY-MM-DD)
@@ -270,8 +290,20 @@ _MAX_EMAIL_PDF_PAGES = 10
 _MAX_EMAIL_PDF_BYTES = 20_000_000
 
 
-def _to_extraction_result(result: Any) -> ExtractionResult:
-    """Convert a ReceiptRun to an ExtractionResult."""
+def _to_extraction_result(
+    result: Any,
+    *,
+    text: str | None = None,
+    sender: str | None = None,
+    subject: str | None = None,
+) -> ExtractionResult:
+    """Convert a ReceiptRun to an ExtractionResult, its reading checked.
+
+    ``text``, ``sender`` and ``subject`` are for ``check_reading``: the
+    text the model read when it read nothing else, and the email's sender
+    and subject.
+    """
+    check_reading(result.output, text=text, sender=sender, subject=subject)
     usage = result.usage
     return ExtractionResult(
         metadata=result.output,
@@ -451,8 +483,9 @@ def _extract_from_email(
     )
 
     images = _image_attachments(raw.attachments)
+    checks = {"sender": raw.sender, "subject": raw.subject}
     if not pdfs.documents and not images:
-        return _to_extraction_result(agent.run_sync(prompt))
+        return _to_extraction_result(agent.run_sync(prompt), text=prompt, **checks)
 
     # Scanned PDFs go as documents, each after a line naming its file, and
     # image attachments (e.g. screenshot receipts) as images, in the same
@@ -469,7 +502,7 @@ def _extract_from_email(
             )
         )
     result: Any = agent.run_sync(message)
-    return _to_extraction_result(result)
+    return _to_extraction_result(result, **checks)
 
 
 def _extract_from_document(
@@ -521,7 +554,7 @@ def _extract_from_pdf_document(
         result: Any = agent.run_sync(
             f"Extract receipt metadata from this document text:\n\n{text}"
         )
-        return _to_extraction_result(result)
+        return _to_extraction_result(result, text=text)
 
     logger.info(
         "PDF text extraction insufficient (%d non-ws chars), using vision",
@@ -570,12 +603,13 @@ def extract_from_rendition(
 
     header = f"Subject: {subject}\nFrom: {sender}"
     text = extract_text(pdf_bytes)
+    checks = {"sender": sender, "subject": subject}
     if _has_sufficient_text(text):
+        read = f"{header}\n\n--- Document text ---\n{text}"
         result: Any = agent.run_sync(
-            "Extract receipt metadata from this stored receipt document.\n\n"
-            f"{header}\n\n--- Document text ---\n{text}"
+            f"Extract receipt metadata from this stored receipt document.\n\n{read}"
         )
-        return _to_extraction_result(result)
+        return _to_extraction_result(result, text=read, **checks)
 
     logger.info("Rendition text insufficient, using vision")
     result = agent.run_sync(
@@ -584,7 +618,7 @@ def extract_from_rendition(
             BinaryContent(data=pdf_bytes, media_type="application/pdf"),
         ]
     )
-    return _to_extraction_result(result)
+    return _to_extraction_result(result, **checks)
 
 
 def _has_sufficient_text(text: str) -> bool:

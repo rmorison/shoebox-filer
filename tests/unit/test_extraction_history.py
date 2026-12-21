@@ -75,8 +75,9 @@ class TestPromptVersion:
         # 0 is "no history"; 1 was the paid-amount prompt, never recorded;
         # 3 added receipt_link; 4 sends scanned PDF attachments as documents;
         # 5 added order_number and payment; 6 added kind; 7 added line_items;
-        # 8 asks for more items than are kept.
-        assert EXTRACTION_PROMPT_VERSION == 8
+        # 8 asks for more items than are kept; 9 ties last4 to a card or bank
+        # account, keeps labels out of vendor, and reads exchanges.
+        assert EXTRACTION_PROMPT_VERSION == 9
 
     def test_email_prompt_explains_scanned_pdfs(self) -> None:
         flat = " ".join(_SYSTEM_PROMPT.split())

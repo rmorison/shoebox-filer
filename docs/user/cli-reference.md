@@ -291,7 +291,7 @@ uv run receipt-index search [OPTIONS]
 | `--amount-max DECIMAL` | Filter by maximum effective amount (inclusive) |
 | `--date-from YYYY-MM-DD` | Filter by start date (inclusive) |
 | `--date-to YYYY-MM-DD` | Filter by end date (inclusive) |
-| `--needs-review` | Only receipts still needing a look: `paid_amount` is `null`, or the latest extraction failed or fell below the confidence gate (see [reextract](#reextract)). A receipt whose paid amount was set by hand ([`edit`](#edit)) is left out |
+| `--needs-review` | Only receipts still needing a look: `paid_amount` is `null`, or the latest extraction failed or fell below the confidence gate (see [reextract](#reextract)); a purchase whose effective amount is 0.00 (an even exchange, prepaid postage, an unpaid invoice or a total that couldn't be read); or a vendor that is a template label, such as `Unknown` or `Operator Name`. A field set by hand ([`edit`](#edit)) answers its own condition: the paid amount for the first, the amount or paid amount for the second, the vendor for the third |
 | `--order-number TEXT` | Filter by order number (exact match) |
 | `--last4 NNNN` | Filter by the payment card's or account's last four digits (exactly four digits) |
 | `--payer TEXT` | Filter by payer name (case-insensitive substring match) |

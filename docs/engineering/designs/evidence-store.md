@@ -489,7 +489,7 @@ def mark_original_unavailable(provenance_id: UUID, reason: str) -> None: ...
 
 A receipt is one purchase (or one refund). A provenance record is one source item that evidences it. Search, totals and claim packets count receipts, so a duplicate that has been linked is never counted twice.
 
-**Rules, in order.** Every rule requires both sides to have the same `kind`, so a refund never merges into its purchase. The receipt data-model design defines `kind` and refunds.
+**Rules, in order.** Every rule requires both sides to have the same `kind`, so a refund never merges into its purchase. The receipt data-model design defines `kind` and refunds. A normalized vendor is lower case, with `&` read as `and`, trimmed and with runs of whitespace collapsed, so `X & Associates` and `x and associates` are the same vendor.
 
 | # | Match | Result |
 |---|-------|--------|
