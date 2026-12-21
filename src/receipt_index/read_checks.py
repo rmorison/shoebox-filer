@@ -58,7 +58,8 @@ _STRONG_CUES = re.compile(
     # Up to two words may come between a payment and "from" ("by ACH"),
     # never one that names the vendor's number ("on loan").
     # "Charged to your account" may name the vendor's own prepaid account,
-    # so "to" ties a number only through "card", "bank" or "checking".
+    # so "to" ties a number only through a card or bank word ("card",
+    # "bank", "checking", "savings", "chequing").
     rf"\b(?:(?:paid|payment|debit|debited|withdrawn|drafted)"
     rf"(?:\s+(?!(?:{_VENDOR_WORDS})\b)[a-z]+){{0,2}}?"
     r"\s+(?:from|with)"
@@ -69,6 +70,11 @@ _STRONG_CUES = re.compile(
     r"|(?:checking|savings|chequing|bank|card)\s+account"
     r"|card|visa|mastercard|master\s*card|amex|american\s+express|debit"
     r"|checking|chequing|savings)(?![a-z])",
+    re.IGNORECASE,
+)
+# A payment phrase that ends in "account" with no card or bank word before it.
+_BARE_ACCOUNT = re.compile(
+    r"(?<!checking)(?<!savings)(?<!chequing)(?<!bank)(?<!card)\s+account$",
     re.IGNORECASE,
 )
 # Words that tie a number to a card only when nothing names it the vendor's.
@@ -149,6 +155,15 @@ def last4_is_tied(last4: str, text: str) -> bool:
         if re.search(r"[A-Za-z]", lead[line_start:]):
             lead = lead[line_start:]
         strong = _last(_STRONG_CUES, lead)
+        # "Debited from your account 0042" may be the vendor's prepaid
+        # account: a payment from a bare account ties a number only with a
+        # mask or "ending" after it ("paid from account ending 1234").
+        if (
+            strong >= 0
+            and _BARE_ACCOUNT.search(lead[:strong])
+            and not (masked or _WEAK_CUES.search(lead[strong:]))
+        ):
+            strong = -1
         vendor = _last(
             _VENDOR_NUMBER, _STRONG_CUES.sub(lambda m: " " * len(m.group(0)), lead)
         )
@@ -294,11 +309,14 @@ _PROCESSORS = frozenset(
         "zellepay",
     }
 )
-# A "via" word in a display name; the name is cut at the last one before a
-# processor's name. No leading run of spaces, so a long run can't make the
-# match slow.
-_VIA = re.compile(r"(?<!\S)\(?\bvia\s+", re.IGNORECASE)
-_WORD = re.compile(r"[^\W_]+")
+# A "via" word in a display name, and the word after it. No leading run of
+# spaces, so a long run can't make the match slow.
+_VIA = re.compile(r"(?<!\S)\(?\bvia\s+(?=([^\W_]+))", re.IGNORECASE)
+# Words a processor's own sender name may add to its name ("Square Inc.",
+# "Shopify Email").
+_COMPANY_WORDS = frozenset(
+    {"co", "corp", "email", "events", "inc", "llc", "ltd", "mail", "payments", "tab"}
+)
 
 # The vendor confidence of a vendor taken from the sender: inferred, so
 # below 0.5, as the prompt asks of an inferred figure.
@@ -353,19 +371,13 @@ def sender_vendor(
     if domain is None:
         return None
     processor = domain.split(".")[0] in _PROCESSORS
-    # "Acme Coffee via Square": the merchant's name is before the last "via"
-    # that a processor's name follows ("Bella Via Ristorante" stays whole).
-    last = max(
-        (
-            w.start()
-            for w in _WORD.finditer(name)
-            if w.group().casefold() in _PROCESSORS
-        ),
-        default=-1,
-    )
-    cuts = [via.start() for via in _VIA.finditer(name) if via.end() <= last]
-    if cuts:
-        name = name[: cuts[-1]]
+    # "Acme Coffee via Square": the merchant's name is before the first
+    # "via" that a processor's name directly follows ("Bella Via Ristorante
+    # via Square" keeps "Bella Via Ristorante").
+    for via in _VIA.finditer(name):
+        if via.group(1).casefold() in _PROCESSORS:
+            name = name[: via.start()]
+            break
     name = name.strip().strip("\"'").strip()
     words = set(_normal(name).split())
     if (
@@ -375,7 +387,7 @@ def sender_vendor(
         and not is_label_vendor(name)
         # A processor's name made only of its own and mailbox words, from
         # any domain ("Shopify" sending from its own mail domain).
-        and not words <= _PROCESSORS | _GENERIC_WORDS
+        and not words <= _PROCESSORS | _GENERIC_WORDS | _COMPANY_WORDS
     ):
         return name
     return None if processor else domain
