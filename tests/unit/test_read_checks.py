@@ -6,6 +6,7 @@ subscription, utility, insurance, coworking and store receipts.
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -77,6 +78,23 @@ _UTILITY = "Water District\nCustomer account 000123-0042\nAutopay scheduled"
         ("Card ending in 1234 12.50", "1234", True),
         ("Last 4 digits: 1234", "1234", True),
         ("••••\xa01234", "1234", True),
+        ("Card No.: XXXX1234", "1234", True),
+        ("Paid from checking account ending 1234", "1234", True),
+        ("Citi Rewards card ending in 1234", "1234", True),
+        ("Amazon Store Card ending in 1234", "1234", True),
+        ("Discover ending 1234", "1234", True),
+        # A card word before the vendor's number doesn't tie it.
+        ("Payment: Visa\nLoyalty account: ****0042", "0042", False),
+        ("Card\nMember ID: 0042", "0042", False),
+        ("Payment method: Card\nInvoice No. 1234", "1234", False),
+        ("Paid with Visa\nTransaction ID 5512341234", "1234", False),
+        ("Card: Visa ID 1234", "1234", False),
+        ("Paid with gift card 1234", "1234", False),
+        # Card words inside other words, and words that aren't cards.
+        ("Scorecard: 1234", "1234", False),
+        ("DISCOVER2024 1234", "1234", False),
+        ("Discover more at 1234 Main St", "1234", False),
+        ("Store credit 1234", "1234", False),
         # Nor does one before another number.
         ("Card on file 0001, invoice 4242", "4242", False),
         # Not in the text at all.
@@ -109,12 +127,45 @@ _UTILITY = "Water District\nCustomer account 000123-0042\nAutopay scheduled"
         "amount after the card",
         "last 4 digits",
         "no-break space after the mask",
+        "card no",
+        "paid from checking account",
+        "rewards card",
+        "store card",
+        "discover ending",
+        "card word then loyalty account",
+        "card then member id",
+        "card then invoice no",
+        "visa then transaction id",
+        "visa then id",
+        "paid with gift card",
+        "scorecard",
+        "year after discover",
+        "discover the verb",
+        "store credit",
         "cue before another number",
         "absent",
     ],
 )
 def test_last4_is_tied(text: str, last4: str, tied: bool) -> None:
     assert last4_is_tied(last4, text) is tied
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ref " + "9" * 60 + " Visa 1234",
+        "1" * 5000 + "a1234",
+        "1 " * 5000 + "1234",
+        "•" * 5000 + "1234",
+        ("12 " * 20 + "x") * 2000 + "1234",
+    ],
+    ids=["long reference", "digit run", "spaced digits", "mask run", "repeated"],
+)
+def test_long_runs_are_read_in_linear_time(text: str) -> None:
+    # The check runs over whole emails and PDF text: no regex backtracking.
+    began = time.perf_counter()
+    last4_is_tied("1234", text)
+    assert time.perf_counter() - began < 0.5
 
 
 def _metadata(**overrides: Any) -> ReceiptMetadata:
@@ -221,7 +272,10 @@ def test_names(vendor: str) -> None:
         ("Hub Desk <billing@hubdesk.example>", "FW: Your invoice", None),
         ("Hub Desk <billing@hubdesk.example>", "Re: Fwd: Your invoice", None),
         ("Hub Desk <billing@hubdesk.example>", "WG: Rechnung", None),
-        ("Hub Desk <service@paypal.com>", "Receipt", None),
+        ("PayPal <service@paypal.com>", "Receipt", None),
+        ("PayPal <service@paypal.co.uk>", "Receipt", None),
+        ("Acme Coffee <receipts@messaging.squareup.com>", "Receipt", "Acme Coffee"),
+        ("receipts@stripe.com", "Receipt", None),
         ("A Person <someone@gmail.com>", "Receipt", None),
         ("", "Receipt", None),
         (None, None, None),
@@ -240,6 +294,9 @@ def test_names(vendor: str) -> None:
         "reply to a forward",
         "forwarded WG",
         "payment processor",
+        "payment processor abroad",
+        "merchant through a processor",
+        "processor address only",
         "webmail",
         "empty",
         "drive item",

@@ -29,38 +29,85 @@ if TYPE_CHECKING:
 
 # One group of digits: a card printed in groups ends with its last group.
 _GROUP = re.compile(r"(?<![0-9])[0-9]+(?![0-9])")
-# Separators between a printed number's groups, no-break space included.
-_SEP = r"[\s\-\u2010-\u2015]"
-# The rest of a printed number before its last group: digit groups and
-# mask groups (••••, XXXX, ****), each with a separator or none.
-_NUMBER_BEFORE = re.compile(rf"(?:(?:[0-9]+|[•●∙·*xX#]{{2,}}){_SEP}*)+$")
-_MASK = re.compile(r"[•●∙·*xX#]{2,}")
+# What can sit between a printed number's groups, no-break space included.
+_SEPARATORS = frozenset(
+    " \t\n\r\u00a0\u2007\u202f-\u2010\u2011\u2012\u2013\u2014\u2015"
+)
+# Mask characters printed in place of a card's leading digits.
+_MASK_CHARS = frozenset("•●∙·*xX#")
+# Digits a printed card number runs to, its last group included: fewer
+# leading digit groups are another number (a year, a member ID).
+_CARD_DIGITS = range(12, 20)
 # "last 4 digits", read as one word so its 4 isn't a number in between.
 _LAST_FOUR = re.compile(r"\blast\s*(?:4|four)(?:\s*digits)?\b", re.IGNORECASE)
+# A card that isn't a payment card: its number is the vendor's.
+_OTHER_CARD = re.compile(
+    r"\b(?:gift|loyalty|member|membership|library|id|insurance|health|club"
+    r"|access|key)\s+card\b",
+    re.IGNORECASE,
+)
 # Words that name the payer's card or bank account, or a payment from one.
+# A phrase that names an account as the payer's takes "account" with it.
 _STRONG_CUES = re.compile(
-    r"(?:card|visa|mastercard|master\s*card|amex|american\s+express|discover"
-    r"|debit|checking|chequing|savings|bank\s+account|paid\s+(?:from|with)"
-    r"|charged\s+to|debited\s+from|withdrawn\s+from)(?![a-z])",
+    r"\b(?:(?:paid|charged|debited|withdrawn|drafted)\s+(?:from|to|with)"
+    r"(?:\s+(?:your|my|the))?(?:\s+(?:checking|savings|chequing|bank|card))?"
+    r"(?:\s+account)?"
+    r"|(?:checking|savings|chequing|bank|card)\s+account"
+    r"|card|visa|mastercard|master\s*card|amex|american\s+express|debit"
+    r"|checking|chequing|savings)(?![a-z])",
     re.IGNORECASE,
 )
 # Words that tie a number to a card only when nothing names it the vendor's.
-_WEAK_CUES = re.compile(r"\b(?:ending|ends\s+in|bank|credit|lastfour)\b", re.IGNORECASE)
+_WEAK_CUES = re.compile(r"\b(?:ending|ends\s+in|bank|lastfour)\b", re.IGNORECASE)
 # Words that name a vendor's number: an account, policy or member number.
 _VENDOR_NUMBER = re.compile(
     r"\b(?:account|acct|policy|member|membership|customer|meter|invoice|order"
     r"|reference|ref|confirmation|transaction|id|loan|contract|service)\b",
     re.IGNORECASE,
 )
-# A card that pays nothing to a card network: its number is the vendor's.
-_OTHER_CARD = re.compile(
-    r"\b(?:gift|loyalty|rewards?|member|membership|library|id|insurance|health"
-    r"|club|store|access|key)\s+card\b",
-    re.IGNORECASE,
-)
-# How far before a number its cue is looked for. It may cross a line
-# break: an HTML receipt puts a label and its value in separate cells.
+# How far before a number its cue is looked for.
 _CUE_REACH = 48
+
+
+def _number_start(lead: str) -> tuple[int, bool]:
+    """Where the printed number that ends ``lead`` starts, and whether
+    it is masked.
+
+    ``lead`` is the text just before a number's last group. The number
+    runs back over mask groups (two or more mask characters) and digit
+    groups, each joined by separators or, for a mask, by nothing. Digit
+    groups count only when the whole number has a card's length. A
+    linear scan, so a long run of digits can't make it slow.
+    """
+    i = len(lead)
+    start, masked, digits = i, False, 0
+    while i > 0:
+        j = i
+        while j > 0 and lead[j - 1] in _SEPARATORS:
+            j -= 1
+        k = j
+        if k > 0 and lead[k - 1] in _MASK_CHARS:
+            while k > 0 and lead[k - 1] in _MASK_CHARS:
+                k -= 1
+            if j - k < 2:
+                break
+            masked = True
+        elif k > 0 and lead[k - 1].isdigit() and j < i:
+            while k > 0 and lead[k - 1].isdigit():
+                k -= 1
+            digits += j - k
+        else:
+            break
+        i = start = k
+    if digits and digits + 4 not in _CARD_DIGITS:
+        return len(lead), False
+    return start, masked
+
+
+def _last(pattern: re.Pattern[str], text: str) -> int:
+    """Where the last match of ``pattern`` in ``text`` ends, or -1."""
+    ends = [m.end() for m in pattern.finditer(text)]
+    return ends[-1] if ends else -1
 
 
 def last4_is_tied(last4: str, text: str) -> bool:
@@ -68,29 +115,35 @@ def last4_is_tied(last4: str, text: str) -> bool:
 
     ``last4`` must end a group of digits in ``text``. The words before
     the printed number it ends (within ``_CUE_REACH`` characters, after
-    any other number) tie it when they name a card or a payment from an
-    account (``card``, ``Visa``, ``checking``, ``paid from``), or when
-    they hold a weaker cue (``ending``, ``bank``, ``last 4 digits``) or
-    the number is masked (``••••1234``) and nothing in them names it a
-    vendor's account, policy, member or reference number.
+    any other number) decide. When the nearest of them names a card or a
+    payment from an account (``card``, ``Visa``, ``checking``, ``paid
+    from``), it is tied, unless a word naming the vendor's number
+    (``account``, ``member``, ``ID``, ``invoice``) comes after it. A
+    weaker cue (``ending``, ``bank``, ``last 4 digits``) or a mask
+    (``••••1234``) ties it only when no such word is there at all.
     """
     for match in _GROUP.finditer(text):
         if len(match.group(0)) < 4 or match.group(0)[-4:] != last4:
             continue
         lead = text[max(0, match.start() - _CUE_REACH) : match.start()]
-        number = _NUMBER_BEFORE.search(lead)
-        masked = False
-        if number is not None:
-            masked = bool(_MASK.search(number.group(0)))
-            lead = lead[: number.start()]
-        lead = _OTHER_CARD.sub(" member ", _LAST_FOUR.sub(" lastfour ", lead))
+        start, masked = _number_start(lead)
+        lead = _LAST_FOUR.sub(" lastfour ", lead[:start])
+        lead = _OTHER_CARD.sub(" member ", lead)
         # Only the words after any other number count.
         others = list(_GROUP.finditer(lead))
         if others:
             lead = lead[others[-1].end() :]
-        if _STRONG_CUES.search(lead):
+        # A label in the cell before counts only when this line has none.
+        line_start = lead.rfind("\n") + 1
+        if re.search(r"[A-Za-z]", lead[line_start:]):
+            lead = lead[line_start:]
+        strong = _last(_STRONG_CUES, lead)
+        vendor = _last(
+            _VENDOR_NUMBER, _STRONG_CUES.sub(lambda m: " " * len(m.group(0)), lead)
+        )
+        if strong > vendor:
             return True
-        if (masked or _WEAK_CUES.search(lead)) and not _VENDOR_NUMBER.search(lead):
+        if vendor < 0 and (masked or _WEAK_CUES.search(lead)):
             return True
     return False
 
@@ -201,20 +254,24 @@ _FORWARD_MARKER = re.compile(
     r"forwarded message|original message|begin forwarded|^\s*from:.*\n\s*sent:",
     re.IGNORECASE | re.MULTILINE,
 )
-# Payment processors and platforms: the sender isn't the vendor.
+# Payment processors and platforms, by the domain label before the suffix
+# (paypal.com, paypal.co.uk). Their domain and their own name aren't the
+# vendor; a merchant's name in the display name still is.
 _PROCESSORS = frozenset(
     {
-        "paypal.com",
-        "squareup.com",
-        "stripe.com",
-        "venmo.com",
-        "zellepay.com",
-        "intuit.com",
-        "bill.com",
-        "invoice2go.com",
-        "freshbooks.com",
-        "xero.com",
-        "quickbooks.com",
+        "bill",
+        "freshbooks",
+        "intuit",
+        "invoice2go",
+        "paypal",
+        "quickbooks",
+        "square",
+        "squareup",
+        "stripe",
+        "venmo",
+        "xero",
+        "zelle",
+        "zellepay",
     }
 )
 
@@ -247,7 +304,7 @@ def _domain_name(address: str) -> str | None:
         else 2
     )
     domain = ".".join(labels[-keep:])
-    return None if domain in _WEBMAIL or domain in _PROCESSORS else domain
+    return None if domain in _WEBMAIL else domain
 
 
 def sender_vendor(
@@ -257,8 +314,10 @@ def sender_vendor(
 
     The display name, unless it is generic or a label; then the domain.
     None for a forwarded email (a forward's subject prefix, or a forward's
-    marker in ``body``: the sender is whoever forwarded it), a webmail or
-    payment-processor sender, or no sender at all (a Drive item).
+    marker in ``body``: the sender is whoever forwarded it), a webmail
+    sender, or no sender at all (a Drive item). A payment processor's
+    sender gives the merchant's name it sends under, never its own name or
+    domain.
     """
     if not sender or _FORWARD.match(subject or ""):
         return None
@@ -268,15 +327,17 @@ def sender_vendor(
     domain = _domain_name(address)
     if domain is None:
         return None
+    processor = domain.split(".")[0] in _PROCESSORS
     name = name.strip().strip("\"'").strip()
     if (
         name
         and "@" not in name
         and _normal(name) not in _GENERIC_NAMES
         and not is_label_vendor(name)
+        and not (processor and set(_normal(name).split()) & _PROCESSORS)
     ):
         return name
-    return domain
+    return None if processor else domain
 
 
 # ---------------------------------------------------------------------------
