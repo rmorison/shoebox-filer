@@ -308,6 +308,20 @@ class TestRule3:
         assert joined.id == first.id
         assert _history(pg_conn) == [("link", "order_number")]
 
+    def test_an_ampersand_and_and_from_two_sources_link(
+        self, ingest: _Ingest, pg_conn: Conn
+    ) -> None:
+        first = ingest(
+            _email(), vendor="Example Law & Associates", order_number="INV-9"
+        )
+        joined = ingest(
+            _email(source="household-mail"),
+            vendor="Example Law and Associates",
+            order_number="INV-9",
+        )
+        assert joined.id == first.id
+        assert _history(pg_conn) == [("link", "order_number")]
+
     def test_a_different_date_within_the_window_is_flagged(
         self, ingest: _Ingest, pg_conn: Conn
     ) -> None:
@@ -396,6 +410,16 @@ class TestRule4:
     ) -> None:
         ingest(_email())
         ingest(_email(), vendor="  acme parking   (u.s.),  llc ")
+        assert [c["reason"] for c in _candidates(pg_conn)] == ["metadata"]
+
+    @pytest.mark.parametrize(
+        "other", ["Example Law and Associates", "example law&associates"]
+    )
+    def test_an_ampersand_reads_as_and(
+        self, ingest: _Ingest, pg_conn: Conn, other: str
+    ) -> None:
+        ingest(_email(), vendor="Example Law & Associates")
+        ingest(_email(), vendor=other)
         assert [c["reason"] for c in _candidates(pg_conn)] == ["metadata"]
 
     def test_another_currency_is_not_flagged(

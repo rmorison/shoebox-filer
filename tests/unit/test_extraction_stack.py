@@ -78,7 +78,7 @@ def _content_types(request: dict[str, Any]) -> list[str]:
     ]
 
 
-def _email() -> RawReceipt:
+def _email(paid_with: str = "") -> RawReceipt:
     return RawReceipt(
         source_id="1",
         source_name="mail",
@@ -86,7 +86,7 @@ def _email() -> RawReceipt:
         date=datetime(2026, 10, 27, tzinfo=UTC),
         subject="Your receipt",
         sender="user@example.com",
-        text_body="Acme Parking (U.S.), LLC. 2026-10-27. Total $12.34",
+        text_body=f"Acme Parking (U.S.), LLC. 2026-10-27. Total $12.34{paid_with}",
     )
 
 
@@ -273,7 +273,7 @@ def test_order_number_and_payment_through_locked_stack(stub: StubAnthropic) -> N
     }
     agent = create_extraction_agent(api_key=_KEY, model=_MODEL)
 
-    result = extract_metadata(_email(), agent=agent)
+    result = extract_metadata(_email("\nPaid with card ending 1111"), agent=agent)
 
     meta = result.metadata
     assert meta.order_number == "A-100"
@@ -289,6 +289,26 @@ def test_order_number_and_payment_through_locked_stack(stub: StubAnthropic) -> N
     schema = json.dumps(request.get("tools") or request["output_config"]["format"])
     assert '"order_number"' in schema
     assert '"transfer"' in schema  # the payment method enum
+
+
+def test_last4_the_text_does_not_tie_to_a_card_is_dropped(
+    stub: StubAnthropic,
+) -> None:
+    # The real stack: the model's last four isn't on a card line in what it
+    # read (a member number here), so it is dropped; method and payer stay.
+    stub.tool_input = {
+        **_OUTPUT,
+        "payment": {"method": "card", "last4": "1234", "payer": "J DOE"},
+        "field_confidence": {**_OUTPUT["field_confidence"], "payment": 0.8},
+    }
+    agent = create_extraction_agent(api_key=_KEY, model=_MODEL)
+
+    result = extract_metadata(_email("\nMember ID 5550 1234"), agent=agent)
+
+    payment = result.metadata.payment
+    assert payment is not None
+    assert (payment.method, payment.last4, payment.payer) == ("card", None, "J DOE")
+    assert result.metadata.field_confidence.payment == 0.8
 
 
 # ---------------------------------------------------------------------------

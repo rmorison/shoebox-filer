@@ -25,6 +25,7 @@ from receipt_index.models import (
     StoredLineItem,
     SyncState,
 )
+from receipt_index.read_checks import LABEL_VENDORS, PLACEHOLDER
 from receipt_index.store import LOCAL_SCHEME, split_ref
 
 if TYPE_CHECKING:
@@ -1168,13 +1169,28 @@ WHERE NOT ({_failed()})
 ORDER BY receipt_id, created_at DESC, id DESC
 """
 
-# A receipt still needs review when its paid amount isn't known, or when its
-# latest run (failed ones included) applied nothing because it failed or was
-# gated. A run that applied nothing because nothing was empty doesn't count.
-# A paid amount a person set by hand has been reviewed: no run can change it
-# (``edit --clear-manual`` puts the receipt back on the list).
+# A vendor that is a template label or placeholder (read_checks): the same
+# normalization as read_checks._normal, for the ASCII labels it lists.
+if any("'" in text for text in (*LABEL_VENDORS, PLACEHOLDER)):
+    raise ValueError("a vendor label can't hold a quote: it is written into SQL")
+_LABEL_VENDOR = (
+    "(btrim(regexp_replace(lower(vendor), '[^[:alnum:]]+', ' ', 'g')) = ANY(ARRAY["
+    + ", ".join(f"'{label}'" for label in sorted(LABEL_VENDORS))
+    + f"]::text[]) OR vendor ~ '{PLACEHOLDER}')"
+)
+
+# A receipt still needs review when any of these holds:
+# - its paid amount isn't known, or its latest run (failed ones included)
+#   applied nothing because it failed or was gated. A run that applied
+#   nothing because nothing was empty doesn't count. A paid amount a person
+#   set by hand has been reviewed: no run can change it (``edit
+#   --clear-manual`` puts the receipt back on the list);
+# - it is a purchase whose effective amount is 0 (an even exchange, prepaid
+#   postage, or a total that couldn't be read), unless a person set its
+#   amount or paid amount by hand. The stored amount stays as read;
+# - its vendor is a label, unless a person set it by hand.
 _NEEDS_REVIEW = f"""\
-NOT ('paid_amount' = ANY(manual_fields)) AND (paid_amount IS NULL OR EXISTS (
+((NOT ('paid_amount' = ANY(manual_fields)) AND (paid_amount IS NULL OR EXISTS (
     SELECT 1 FROM (
         SELECT e.output FROM receipt.extractions e
         WHERE e.receipt_id = receipts.id
@@ -1183,7 +1199,11 @@ NOT ('paid_amount' = ANY(manual_fields)) AND (paid_amount IS NULL OR EXISTS (
     ) latest
     WHERE {_failed("latest.output")}
        OR (latest.output->>'confidence')::numeric < {MIN_RECEIPT_CONFIDENCE}
-))"""
+)))
+OR (kind = 'purchase' AND {_EFFECTIVE_AMOUNT} = 0
+    AND NOT ('amount' = ANY(manual_fields))
+    AND NOT ('paid_amount' = ANY(manual_fields)))
+OR (NOT ('vendor' = ANY(manual_fields)) AND {_LABEL_VENDOR}))"""
 
 # Lowest paid-amount confidence first; receipts with no such entry first of all.
 _NEEDS_REVIEW_ORDER = (

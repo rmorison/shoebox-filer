@@ -292,7 +292,8 @@ def test_write_paths_run_as_the_write_login(
     seed_email(
         to_addr=user,
         subject="Parking good",
-        text_body="Total: $12.50",
+        # The card line lets re-extraction keep its last four (read_checks).
+        text_body="Total: $12.50\nPaid with card ending 1234",
         message_id=good_id,
     )
     seed_email(
