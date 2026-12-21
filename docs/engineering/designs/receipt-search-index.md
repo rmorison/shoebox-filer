@@ -58,7 +58,7 @@ The system is designed as a pipeline with clearly separated concerns: source ada
 Per [Python standards](../../../engineering-standards/code/python-standards.md) (src-layout) and [database standards](../../../engineering-standards/code/database-standards.md) (per-schema migration directories):
 
 ```
-receipt-index/
+shoebox-filer/
 ├── src/
 │   └── receipt_index/
 │       ├── __init__.py

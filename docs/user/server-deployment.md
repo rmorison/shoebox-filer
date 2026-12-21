@@ -34,12 +34,12 @@ One Docker Compose project, named `receipt-index` (set by `name:` at the top of 
 
 **The git clone is the deployment unit.** There is no registry and no CI: the image is built on the server from the checkout, and deploying an update is `git pull` + rebuild. Everything the server needs beyond the clone is a handful of git-ignored files at the clone root.
 
-Documented clone location: **`~/receipt-index`**, in the home directory of the login user you SSH in as. That user should be uid/gid 1000, which is also the image's `appuser` — so the bind-mounted directories need no `sudo` to manage and files written by the container are readable by you. `/srv/receipt-index` works equally well if you prefer a system location; every command below is run from the clone root, so only the `cd` changes, but you will need `sudo` for the `chown` steps.
+Documented clone location: **`~/shoebox-filer`**, in the home directory of the login user you SSH in as. That user should be uid/gid 1000, which is also the image's `appuser` — so the bind-mounted directories need no `sudo` to manage and files written by the container are readable by you. `/srv/shoebox-filer` works equally well if you prefer a system location; every command below is run from the clone root, so only the `cd` changes, but you will need `sudo` for the `chown` steps.
 
 Layout after provisioning:
 
 ```
-~/receipt-index/                 <- clone root; all compose commands run from here
+~/shoebox-filer/                 <- clone root; all compose commands run from here
 ├── .env                         <- the scheduler's secrets (git-ignored, chmod 600)
 ├── .env.db                      <- the owner and superuser credentials (git-ignored, chmod 600)
 ├── data/
@@ -66,7 +66,7 @@ The two env files keep the database owner's credentials out of the application c
 Every command in this document assumes:
 
 ```bash
-cd ~/receipt-index
+cd ~/shoebox-filer
 ```
 
 and uses the explicit `-f deploy/docker-compose.yml` form, so the repo-root `docker-compose.yml` (the dev stack: db + GreenMail) is never picked up by accident.
@@ -129,7 +129,7 @@ The stack also runs under [rootless Docker](https://docs.docker.com/engine/secur
 - **Bind-mount ownership.** Container uids map to subordinate host uids, so the container's uid 1000 isn't host uid 1000, and a host-side `chown 1000:1000` gives the directories the wrong owner. Container root is your host user, though, so chown from inside a container. Do this in place of the `chown` and `chmod` in [3.4](#34-create-the-bind-mount-directories-before-the-first-up--d), once [3.5](#35-one-time-rclonedropbox-authorization) has put the rclone config in place:
 
   ```bash
-  cd ~/receipt-index
+  cd ~/shoebox-filer
   docker run --rm -v "$PWD:/w" -w /w busybox \
       chown -R 1000:1000 data/receipts data/backups data/mcp-logs rclone-config
   docker run --rm -v "$PWD:/w" -w /w busybox chmod 700 rclone-config
@@ -152,11 +152,11 @@ The stack also runs under [rootless Docker](https://docs.docker.com/engine/secur
 ### 3.1 Clone
 
 ```bash
-git clone https://github.com/rmorison/shoebox-filer.git ~/receipt-index
-cd ~/receipt-index
+git clone https://github.com/rmorison/shoebox-filer.git ~/shoebox-filer
+cd ~/shoebox-filer
 ```
 
-The rest of this guide writes `~/receipt-index` for the clone root. If you cloned somewhere else, use your own path wherever a command names it.
+The rest of this guide writes `~/shoebox-filer` for the clone root. If you cloned somewhere else, use your own path wherever a command names it.
 
 ### 3.2 Create `.env` and `.env.db` at the clone root
 
@@ -253,7 +253,7 @@ On [rootless Docker](#rootless-docker), run only the `mkdir` here, and set owner
 
 ### 3.5 One-time rclone/Dropbox authorization
 
-Follow **[deploy/rclone-setup.md](../../deploy/rclone-setup.md)**: create a dedicated Dropbox app (own client ID — the shared rclone ID is rate-limited during a bulk mirror), enable the four scopes *before* authorizing, run `rclone config` on the laptop, then `scp -r` the config **directory** to `~/receipt-index/rclone-config` and re-apply the ownership and mode above.
+Follow **[deploy/rclone-setup.md](../../deploy/rclone-setup.md)**: create a dedicated Dropbox app (own client ID — the shared rclone ID is rate-limited during a bulk mirror), enable the four scopes *before* authorizing, run `rclone config` on the laptop, then `scp -r` the config **directory** to `~/shoebox-filer/rclone-config` and re-apply the ownership and mode above.
 
 The mount is a whole directory, read-write, on purpose: Dropbox access tokens expire in about four hours and rclone refreshes them by writing a temp file and renaming it over `rclone.conf`. A `:ro` mount or a single-file bind mount breaks the rename and the mirror dies silently a few hours after a deploy that looked fine.
 
@@ -531,7 +531,7 @@ No sequence resync is needed: there are no sequences, `serial`, or identity colu
 Not a habit — a lock. Rename the laptop's config so an absent-minded `receipt-index ingest` cannot connect to anything:
 
 ```bash
-cd /path/to/receipt-index   # your laptop clone
+cd /path/to/shoebox-filer   # your laptop clone
 mv .env .env.retired-$(date +%Y%m%d)
 mv receipt-index.yaml receipt-index.yaml.retired-$(date +%Y%m%d)
 ```
@@ -570,7 +570,7 @@ scp ~/receipt-index-cutover-*.dump receipt-server:~/
 On the server, prove emptiness, then drop and recreate:
 
 ```bash
-cd ~/receipt-index
+cd ~/shoebox-filer
 
 # Evidence of "paused": both must be 0
 docker compose -f deploy/docker-compose.yml run --rm --entrypoint sh scheduler -c '
@@ -630,12 +630,12 @@ A client that reads the statement change feed, such as a ledger, keeps a cursor:
 ```bash
 # On the laptop — -c compares by checksum, not size+mtime
 rsync -av -c --info=progress2 \
-    /path/to/receipt-index/data/receipts/ \
-    receipt-server:receipt-index/data/receipts/
+    /path/to/shoebox-filer/data/receipts/ \
+    receipt-server:shoebox-filer/data/receipts/
 
 # Counts must match
-find /path/to/receipt-index/data/receipts -type f | wc -l   # laptop
-ssh receipt-server 'find ~/receipt-index/data/receipts -type f | wc -l'             # server
+find /path/to/shoebox-filer/data/receipts -type f | wc -l   # laptop
+ssh receipt-server 'find ~/shoebox-filer/data/receipts -type f | wc -l'             # server
 ```
 
 Then on the server:
@@ -854,7 +854,7 @@ Also glance at `receipt-index/backups`: seven nightly files with day-of-week nam
 
 ```bash
 df -h /
-du -sh ~/receipt-index/data/*
+du -sh ~/shoebox-filer/data/*
 ```
 
 Container logs are capped (10 MB × 7 files per service) and the backup directory is bounded at nineteen dumps (seven by day of week, twelve by month), so growth should be dominated by the receipt tree and pgdata.
@@ -874,14 +874,14 @@ The first upgrade to a release that reads `.env.db` needs that file before `up -
 These commands are for a server that has made the cutover to `serve` ([8.9](#89-cutover-to-serve)). The upgrade that makes the cutover is 8.9 step 1, which has the cron-era form. A server that hasn't made the cutover yet, or has stayed on cron after a rollback, uses that form of 8.9 step 1 for every upgrade: its compose file has no `ingest` service. First check that the clone is on its branch. After a [rollback](#89-cutover-to-serve) it is on a detached commit, where `git pull` fails and returning to the branch starts `serve` again, so a detached clone follows the routes forward in 8.9 Rollback instead of this section:
 
 ```bash
-cd ~/receipt-index
+cd ~/shoebox-filer
 git symbolic-ref -q --short HEAD || echo "DETACHED: stop here and see 8.9 Rollback"
 ```
 
 It prints the branch name. Only then run the upgrade:
 
 ```bash
-cd ~/receipt-index
+cd ~/shoebox-filer
 git pull
 docker compose -f deploy/docker-compose.yml build
 
@@ -1217,7 +1217,7 @@ A server provisioned with this version of [3.2](#32-create-env-and-envdb-at-the-
 If the checkout predates 8.4 as well, it has neither 8.4's steps nor its migration. Go first to the last commit whose compose file doesn't need `.env.db`, which has both, and run 8.4 there. The `^1` is that commit, the parent of the merge that first required `.env.db`. `-m` makes `-S` compare each merge with its first parent:
 
 ```bash
-cd ~/receipt-index
+cd ~/shoebox-filer
 git fetch
 git checkout "$(git log -m --first-parent --format=%H -S'../.env.db' origin/main -- deploy/docker-compose.yml | tail -1)^1" &&
     docker compose -f deploy/docker-compose.yml build
@@ -1232,7 +1232,7 @@ Steps 1 and 2 run once. If `.env.pre-split` or `.env.db` already exists, an earl
 **1. Keep a copy** of the current file, for rollback. `cp -p` keeps its mode, `-n` never overwrites an earlier copy, and `.env.*` is git-ignored:
 
 ```bash
-cd ~/receipt-index
+cd ~/shoebox-filer
 test ! -e .env.pre-split && cp -pn .env .env.pre-split && echo copied
 ```
 
@@ -1405,7 +1405,7 @@ From this release, ingest runs all the time in the `ingest` service (`receipt-in
 **1. Deploy `serve` and remove the cron line, in one change.** This is the last upgrade in the cron-era form: the scheduler still runs the cron ingest until it stops, so wait for an idle moment first. Note the commit you're on, for the record:
 
 ```bash
-cd ~/receipt-index
+cd ~/shoebox-filer
 git rev-parse --short HEAD     # the release before the cutover
 git pull
 docker compose -f deploy/docker-compose.yml build
@@ -1502,7 +1502,7 @@ Terminal failures never fail the check, since they are content problems, not liv
 **Rollback**, at any step above. Check out the commit just before the cutover merge, then let compose remove the `ingest` container and restart the scheduler with the old crontab:
 
 ```bash
-cd ~/receipt-index
+cd ~/shoebox-filer
 # The newest merge that changed the crontab: the cutover, unless a later one did too.
 M=$(git log --first-parent --merges --format=%h -1 -- deploy/crontab)
 git show --first-parent "$M" -- deploy/crontab | grep '^-.*receipt-index ingest'
@@ -1648,7 +1648,7 @@ The server refuses to start unless its database role is read-only. It logs in as
 **1. Create the access-log directory.** File fetches and withheld statement reads are logged to `data/mcp-logs`, a separate bind mount. It is deliberately outside `data/receipts` and `data/backups`, because the crontab copies both of those to Dropbox and a fetch log has no business leaving the host. Skip this if you provisioned with the current [3.4](#34-create-the-bind-mount-directories-before-the-first-up--d).
 
 ```bash
-cd ~/receipt-index
+cd ~/shoebox-filer
 mkdir -p data/mcp-logs
 chown 1000:1000 data/mcp-logs   # sudo if not your uid
 ```
@@ -1685,7 +1685,7 @@ docker compose -f deploy/docker-compose.yml run --rm -T --entrypoint receipt-ind
 `exec` needs a running scheduler. While it stays stopped, an agent client's key forces the same one-off form in place of the command in [section 10](#10-read-only-mcp-server). `run` reads the compose file, so the forced command runs it from the clone:
 
 ```
-restrict,from="<client source address>",command="cd ~/receipt-index && docker compose -p receipt-index -f deploy/docker-compose.yml run --rm -T --entrypoint receipt-index scheduler mcp" ssh-ed25519 AAAA... <client-name>
+restrict,from="<client source address>",command="cd ~/shoebox-filer && docker compose -p receipt-index -f deploy/docker-compose.yml run --rm -T --entrypoint receipt-index scheduler mcp" ssh-ed25519 AAAA... <client-name>
 ```
 
 Put the `exec` form back once the scheduler runs. The ledger's key on a shared account stays as it is: its calls fail until the scheduler runs ([11.5](#115-how-the-ledger-reaches-this-service)).

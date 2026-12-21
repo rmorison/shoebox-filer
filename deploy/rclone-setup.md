@@ -64,7 +64,7 @@ Copy the whole directory, not just `rclone.conf` (see step 4).
 
 ```bash
 rclone config file          # prints the path, usually ~/.config/rclone/rclone.conf
-scp -r ~/.config/rclone/ receipt-server:/path/to/receipt-index/rclone-config
+scp -r ~/.config/rclone/ receipt-server:~/shoebox-filer/rclone-config
 ```
 
 On the server, in the clone root:
