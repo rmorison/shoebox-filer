@@ -46,11 +46,20 @@ _OTHER_CARD = re.compile(
     r"|access|key)\s+card\b",
     re.IGNORECASE,
 )
+# Words that name a vendor's number: an account, policy or member number.
+_VENDOR_WORDS = (
+    r"account|acct|policy|member|membership|customer|meter|invoice|order"
+    r"|reference|ref|confirmation|transaction|id|loan|contract|service"
+)
+_VENDOR_NUMBER = re.compile(rf"\b(?:{_VENDOR_WORDS})\b", re.IGNORECASE)
 # Words that name the payer's card or bank account, or a payment from one.
 # A phrase that names an account as the payer's takes "account" with it.
 _STRONG_CUES = re.compile(
-    r"\b(?:(?:(?:paid|payment|debit|debited|withdrawn|drafted)(?:\s+[a-z]+){0,2}?"
-    r"\s+(?:from|with)|charged\s+to)"
+    # Up to two words may come between a payment and "from" ("by ACH"),
+    # never one that names the vendor's number ("on loan").
+    rf"\b(?:(?:(?:paid|payment|debit|debited|withdrawn|drafted)"
+    rf"(?:\s+(?!(?:{_VENDOR_WORDS})\b)[a-z]+){{0,2}}?"
+    r"\s+(?:from|with)|(?:charged|debited)\s+to)"
     r"(?:\s+(?:your|my|the))?(?:\s+(?:checking|savings|chequing|bank|card))?"
     r"(?:\s+account)?"
     r"|(?:checking|savings|chequing|bank|card)\s+account"
@@ -60,12 +69,6 @@ _STRONG_CUES = re.compile(
 )
 # Words that tie a number to a card only when nothing names it the vendor's.
 _WEAK_CUES = re.compile(r"\b(?:ending|ends\s+in|bank|lastfour)\b", re.IGNORECASE)
-# Words that name a vendor's number: an account, policy or member number.
-_VENDOR_NUMBER = re.compile(
-    r"\b(?:account|acct|policy|member|membership|customer|meter|invoice|order"
-    r"|reference|ref|confirmation|transaction|id|loan|contract|service)\b",
-    re.IGNORECASE,
-)
 # How far before a number its cue is looked for.
 _CUE_REACH = 48
 
@@ -340,8 +343,11 @@ def sender_vendor(
     if domain is None:
         return None
     processor = domain.split(".")[0] in _PROCESSORS
-    # "Acme Coffee via Square": the merchant's name is before "via".
-    name = re.sub(r"\s*\(?\s*\bvia\b.*$", "", name, flags=re.IGNORECASE)
+    # "Acme Coffee via Square": the merchant's name is before "via", when
+    # what follows names a processor ("Bella Via Ristorante" stays whole).
+    via = re.search(r"\s*\(?\s*\bvia\s+(.*)$", name, re.IGNORECASE)
+    if via is not None and set(_normal(via.group(1)).split()) & _PROCESSORS:
+        name = name[: via.start()]
     name = name.strip().strip("\"'").strip()
     words = set(_normal(name).split())
     if (
@@ -349,8 +355,8 @@ def sender_vendor(
         and "@" not in name
         and _normal(name) not in _GENERIC_NAMES
         and not is_label_vendor(name)
-        # A name made only of processor and mailbox words is the processor's.
-        and not words <= _PROCESSORS | _GENERIC_WORDS
+        # A processor's name made only of its own and mailbox words.
+        and not (processor and words <= _PROCESSORS | _GENERIC_WORDS)
     ):
         return name
     return None if processor else domain
