@@ -79,7 +79,9 @@ _BANK_ACCOUNT = re.compile(
     r"(?:checking|savings|chequing|bank|card)\s+account$", re.IGNORECASE
 )
 # Words that tie a number to a card only when nothing names it the vendor's.
-_WEAK_CUES = re.compile(r"\b(?:ending|ends\s+in|bank|lastfour)\b", re.IGNORECASE)
+_WEAK_CUES = re.compile(
+    r"\b(?:ending(?!\s+balance)|ends\s+in|bank|lastfour)\b", re.IGNORECASE
+)
 # How far before a number its cue is looked for.
 _CUE_REACH = 48
 
@@ -156,21 +158,22 @@ def last4_is_tied(last4: str, text: str) -> bool:
         if re.search(r"[A-Za-z]", lead[line_start:]):
             lead = lead[line_start:]
         strong = _last(_STRONG_CUES, lead)
+        vendor = _last(
+            _VENDOR_NUMBER, _STRONG_CUES.sub(lambda m: " " * len(m.group(0)), lead)
+        )
         # "Debited from your account 0042" may be the vendor's prepaid
         # account: a payment from a bare account ties a number only with a
-        # mask or "ending" after it ("paid from account ending 1234").
+        # mask or a weak cue after it ("paid from account ending 1234"), and
+        # no vendor word after it ("... for policy ending 1234"). A weak cue
+        # before the phrase ("Bank transfer: ...") doesn't count.
         if (
             strong >= 0
             and _BARE_ACCOUNT.search(lead[:strong])
             and not _BANK_ACCOUNT.search(lead[:strong])
         ):
-            if masked or _WEAK_CUES.search(lead[strong:]):
+            if vendor < strong and (masked or _WEAK_CUES.search(lead[strong:])):
                 return True
-            # Nor does a weak cue before the phrase ("Bank transfer: ...").
             continue
-        vendor = _last(
-            _VENDOR_NUMBER, _STRONG_CUES.sub(lambda m: " " * len(m.group(0)), lead)
-        )
         if strong > vendor:
             return True
         if vendor < 0 and (masked or _WEAK_CUES.search(lead)):
@@ -326,6 +329,7 @@ _COMPANY_WORDS = frozenset(
         "email",
         "europe",
         "events",
+        "gmbh",
         "inc",
         "limited",
         "llc",
@@ -333,7 +337,9 @@ _COMPANY_WORDS = frozenset(
         "mail",
         "online",
         "payments",
+        "pte",
         "tab",
+        "uk",
         "via",
     }
 )
