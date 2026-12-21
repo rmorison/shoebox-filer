@@ -49,7 +49,8 @@ _OTHER_CARD = re.compile(
 # Words that name the payer's card or bank account, or a payment from one.
 # A phrase that names an account as the payer's takes "account" with it.
 _STRONG_CUES = re.compile(
-    r"\b(?:(?:paid|charged|debited|withdrawn|drafted)\s+(?:from|to|with)"
+    r"\b(?:(?:(?:paid|payment|debit|debited|withdrawn|drafted)(?:\s+[a-z]+){0,2}?"
+    r"\s+(?:from|with)|charged\s+to)"
     r"(?:\s+(?:your|my|the))?(?:\s+(?:checking|savings|chequing|bank|card))?"
     r"(?:\s+account)?"
     r"|(?:checking|savings|chequing|bank|card)\s+account"
@@ -75,12 +76,14 @@ def _number_start(lead: str) -> tuple[int, bool]:
 
     ``lead`` is the text just before a number's last group. The number
     runs back over mask groups (two or more mask characters) and digit
-    groups, each joined by separators or, for a mask, by nothing. Digit
-    groups count only when the whole number has a card's length. A
-    linear scan, so a long run of digits can't make it slow.
+    groups, joined by separators, or by nothing where a mask meets digits
+    (``5551XXXX1234``). When it has digit groups, it counts only at a
+    card's length, mask characters included. A linear scan, so a long
+    run of digits can't make it slow.
     """
     i = len(lead)
-    start, masked, digits = i, False, 0
+    start, masked, digits, length = i, False, False, 4
+    after_mask = False  # the group just read is a mask
     while i > 0:
         j = i
         while j > 0 and lead[j - 1] in _SEPARATORS:
@@ -91,15 +94,16 @@ def _number_start(lead: str) -> tuple[int, bool]:
                 k -= 1
             if j - k < 2:
                 break
-            masked = True
-        elif k > 0 and lead[k - 1].isdigit() and j < i:
+            masked, after_mask = True, True
+        elif k > 0 and lead[k - 1].isdigit() and (j < i or after_mask):
             while k > 0 and lead[k - 1].isdigit():
                 k -= 1
-            digits += j - k
+            digits, after_mask = True, False
         else:
             break
+        length += j - k
         i = start = k
-    if digits and digits + 4 not in _CARD_DIGITS:
+    if digits and length not in _CARD_DIGITS:
         return len(lead), False
     return start, masked
 
@@ -223,6 +227,9 @@ _GENERIC_NAMES = frozenset(
     }
 )
 
+# Single words of the generic names, for a processor's "PayPal Service".
+_GENERIC_WORDS = frozenset(w for name in _GENERIC_NAMES for w in name.split())
+
 # Webmail domains: a sender there is a person, not a vendor.
 _WEBMAIL = frozenset(
     {
@@ -260,14 +267,19 @@ _FORWARD_MARKER = re.compile(
 _PROCESSORS = frozenset(
     {
         "bill",
+        "clover",
+        "eventbrite",
         "freshbooks",
         "intuit",
         "invoice2go",
         "paypal",
         "quickbooks",
+        "shopify",
         "square",
         "squareup",
         "stripe",
+        "toast",
+        "toasttab",
         "venmo",
         "xero",
         "zelle",
@@ -328,13 +340,17 @@ def sender_vendor(
     if domain is None:
         return None
     processor = domain.split(".")[0] in _PROCESSORS
+    # "Acme Coffee via Square": the merchant's name is before "via".
+    name = re.sub(r"\s*\(?\s*\bvia\b.*$", "", name, flags=re.IGNORECASE)
     name = name.strip().strip("\"'").strip()
+    words = set(_normal(name).split())
     if (
         name
         and "@" not in name
         and _normal(name) not in _GENERIC_NAMES
         and not is_label_vendor(name)
-        and not (processor and set(_normal(name).split()) & _PROCESSORS)
+        # A name made only of processor and mailbox words is the processor's.
+        and not words <= _PROCESSORS | _GENERIC_WORDS
     ):
         return name
     return None if processor else domain
